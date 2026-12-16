@@ -1,0 +1,59 @@
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace OneCAssist;
+
+/// <summary>
+/// Types into the focused window as if from the keyboard: N backspaces, then Unicode characters
+/// (KEYEVENTF_UNICODE -> VK_PACKET -> WM_CHAR, independent of the current keyboard layout).
+/// Events carry <see cref="Native.InjectMarker"/> so our own hook ignores them.
+/// </summary>
+internal static class TextInserter
+{
+    private const ushort VK_BACK = 0x08, VK_RETURN = 0x0D, VK_DELETE = 0x2E;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+
+    /// <summary>Deletes <paramref name="before"/> chars before and <paramref name="after"/> chars after the caret, then types text.</summary>
+    public static void Replace(int before, int after, string text)
+    {
+        var inputs = new List<Native.INPUT>();
+        for (int i = 0; i < after; i++) AddVk(inputs, VK_DELETE, KEYEVENTF_EXTENDEDKEY);
+        for (int i = 0; i < before; i++) AddVk(inputs, VK_BACK);
+        foreach (char ch in text)
+        {
+            if (ch == '\r') continue;
+            if (ch == '\n') { AddVk(inputs, VK_RETURN); continue; }
+            inputs.Add(Key(0, ch, Native.KEYEVENTF_UNICODE));
+            inputs.Add(Key(0, ch, Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP));
+        }
+        if (inputs.Count == 0) return;
+        uint sent = Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.INPUT>());
+        if (sent != inputs.Count) Log.Write($"SendInput: sent {sent}/{inputs.Count} (UIPI? run with the same rights as 1C)");
+    }
+
+    public const ushort VK_LEFT = 0x25, VK_UP = 0x26, VK_END = 0x23;
+
+    /// <summary>Presses navigation keys (extended): e.g. (VK_UP, 2), (VK_END, 1), (VK_LEFT, 5).</summary>
+    public static void Navigate(params (ushort vk, int count)[] keys)
+    {
+        var inputs = new List<Native.INPUT>();
+        foreach (var (vk, n) in keys)
+            for (int i = 0; i < n; i++) AddVk(inputs, vk, KEYEVENTF_EXTENDEDKEY);
+        if (inputs.Count > 0) Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.INPUT>());
+    }
+
+    private static void AddVk(List<Native.INPUT> list, ushort vk, uint extra = 0)
+    {
+        list.Add(Key(vk, 0, extra));
+        list.Add(Key(vk, 0, extra | Native.KEYEVENTF_KEYUP));
+    }
+
+    private static Native.INPUT Key(ushort vk, ushort scan, uint flags) => new()
+    {
+        type = Native.INPUT_KEYBOARD,
+        U = new Native.InputUnion
+        {
+            ki = new Native.KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags, dwExtraInfo = Native.InjectMarker },
+        },
+    };
+}

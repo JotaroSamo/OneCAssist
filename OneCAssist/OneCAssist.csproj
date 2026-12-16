@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Exe (not WinExe) on purpose: the MVP logs to the console. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- UseWPF only to reference UIAutomationClient / UIAutomationTypes (System.Windows.Automation). -->
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RootNamespace>OneCAssist</RootNamespace>
+    <AssemblyName>OneCAssist</AssemblyName>
+
+    <!-- Release version: bump here only (shown in the tray menu, the log and by the version switch). -->
+    <Version>1.0.0</Version>
+    <Product>OneCAssist</Product>
+    <Description>IntelliSense в стиле Rider для Конфигуратора 1С</Description>
+    <Copyright>© 2026 OneCAssist</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Update="extra-words.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

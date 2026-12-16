@@ -1,0 +1,47 @@
+using System;
+using System.IO;
+using System.Text.Json;
+
+namespace OneCAssist.UI;
+
+/// <summary>User settings in %APPDATA%\OneCAssist\settings.json.</summary>
+internal sealed class Settings
+{
+    public string Theme { get; set; } = UI.Theme.All[0].Name;
+    public float FontSize { get; set; } = 10f;
+    public bool ShowDocs { get; set; } = true;
+    public bool InsertParens { get; set; } = true;
+    public bool Enabled { get; set; } = true;
+    public bool AcceptOnEnter { get; set; } = true;
+    public bool ShowSignature { get; set; } = true;
+    public string MetadataPath { get; set; } = "";   // folder of "Выгрузить конфигурацию в файлы", "" = none
+    public bool Snippets { get; set; } = true;
+
+    private static string PathName => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "settings.json");
+
+    public static Settings Load()
+    {
+        try
+        {
+            if (File.Exists(PathName))
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(PathName)) ?? new Settings();
+                s.FontSize = float.IsFinite(s.FontSize) ? Math.Clamp(s.FontSize, 7f, 24f) : 10f; // hand-edited file
+                return s;
+            }
+        }
+        catch (Exception ex) { Log.Write("settings: " + ex.Message); }
+        return new Settings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PathName)!);
+            File.WriteAllText(PathName, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex) { Log.Write("settings: " + ex.Message); }
+    }
+}
