@@ -14,10 +14,13 @@ internal sealed class Settings
     public bool Enabled { get; set; } = true;
     public bool AcceptOnEnter { get; set; } = true;
     public bool ShowSignature { get; set; } = true;
+    public bool ShowProblemHint { get; set; } = true;  // problem of the caret line above it (Alt+Enter fixes)
     public string MetadataPath { get; set; } = "";   // folder of "Выгрузить конфигурацию в файлы", "" = none
     public bool Snippets { get; set; } = true;
     public int ListRows { get; set; } = 10;          // visible rows in the completion list
     public bool ShowFooter { get; set; } = true;     // key hints line under the list
+    public bool AlignAssignments { get; set; }       // formatter: line up '=' in blocks of assignments
+    public bool KeywordCase { get; set; } = true;    // formatter: canonical case of keywords and global functions
 
     private static string PathName => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "settings.json");

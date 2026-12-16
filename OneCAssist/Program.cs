@@ -88,6 +88,13 @@ internal static class Program
                 long tModel = sw.ElapsedMilliseconds;
                 Console.WriteLine($"-- модуль: {full.Length} симв., {model.LineCount} строк; текст {tFull} мс, каретка {tSnap} мс, модель {tModel} мс");
                 Console.WriteLine($"   методов: {model.Methods.Count}, переменных модуля: {model.ModuleVars.Count}, форма: {model.IsFormModule}, полей запросов: {model.QueryFields.Count}");
+                var fmt = Formatter.FormatLines(model.Lines, new FormatOptions());
+                int changed = Enumerable.Range(0, model.LineCount).Count(i => fmt[i] != model.Lines[i]);
+                var probs = Diagnostics.Check(model);
+                Console.WriteLine($"   форматирование изменит строк: {changed}; проблем: {probs.Count}");
+                foreach (var p2 in probs.Take(8)) Console.WriteLine($"   ! {p2.Line + 1}: {p2.Message}");
+                foreach (var i in Enumerable.Range(0, model.LineCount).Where(i => fmt[i] != model.Lines[i]).Take(6))
+                    Console.WriteLine($"   ~ {i + 1}: «{model.Lines[i].Replace("\t", "→")}» → «{(fmt[i] ?? "<удалена>").Replace("\t", "→")}»");
                 foreach (var m in model.Methods.Take(10))
                     Console.WriteLine($"   · {m.Signature}  [стр. {m.StartLine + 1}-{m.EndLine + 1}] vars: {string.Join(", ", m.Vars.Values.Select(v => $"{v.Name}({v.Kind})"))}");
                 if (snap == null) continue;

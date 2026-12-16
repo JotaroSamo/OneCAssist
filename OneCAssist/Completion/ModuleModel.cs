@@ -15,6 +15,7 @@ internal sealed class VarInfo
     public int Line;                 // 0-based
     public MethodInfo? Method;
     public bool Export, ByVal;
+    public bool Declared;            // declared with Перем (not just assigned)
     public string? Default;
     public string? Collection;       // loop: expression after Из
     public readonly List<string> Rhs = new();
@@ -134,6 +135,9 @@ internal sealed class ModuleModel
     public int LastCaret => _lastCaret;
     public int LineCount => Lines.Length;
     public string LineText(int line) => line >= 0 && line < Lines.Length ? Lines[line].Trim() : "";
+    /// <summary>The line with comments removed and string contents blanked (columns match the original line).</summary>
+    public string CodeLine(int line) => line >= 0 && line < _code.Length ? _code[line] : "";
+    public static bool IsEndLine(string code) => EndRx.IsMatch(code);
 
     // ------------------------------------------------------------------ parsing
 
@@ -375,7 +379,7 @@ internal sealed class ModuleModel
                 if (!ModuleVars.ContainsKey(t))
                     ModuleVars[t] = new VarInfo { Name = t, Kind = VarKind.Module, Line = line, Export = export };
             }
-            else GetOrAddVar(method, t, line, VarKind.Local);
+            else GetOrAddVar(method, t, line, VarKind.Local).Declared = true;
         }
     }
 

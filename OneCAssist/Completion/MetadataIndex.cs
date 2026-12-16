@@ -552,6 +552,69 @@ internal sealed class MetadataIndex
         return def;
     }
 
+    private HashSet<string>? _commonAttrs;
+
+    /// <summary>Common attributes (CommonAttributes/*.xml): present in many tables, not listed per object.</summary>
+    public HashSet<string> CommonAttributeNames => _commonAttrs ??= LoadCommonAttributes();
+
+    private HashSet<string> LoadCommonAttributes()
+    {
+        var res = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            string dir = System.IO.Path.Combine(Config.Root, "CommonAttributes");
+            if (System.IO.Directory.Exists(dir))
+                foreach (var f in System.IO.Directory.GetFiles(dir, "*.xml")) res.Add(System.IO.Path.GetFileNameWithoutExtension(f));
+        }
+        catch (Exception ex) { Log.Debug("common attributes: " + ex.Message); }
+        return res;
+    }
+
+    /// <summary>Export methods of global common modules: callable without the module name.</summary>
+    public IEnumerable<string> GlobalModuleMethods() =>
+        Config.Objects.TryGetValue(MdKind.CommonModule, out var cms)
+            ? cms.Values.Where(c => c.Global).SelectMany(c => c.ExportMethods.Select(e => e.Name))
+            : Enumerable.Empty<string>();
+
+    private static readonly System.Text.RegularExpressions.Regex HeaderRx = new(
+        @"^\s*(?:(?:Асинх|Async)\s+)?(?:Процедура|Функция|Procedure|Function)\s+(?<n>[\p{L}_][\p{L}\p{Nd}_]*)\s*\(",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex EndRx = new(
+        @"^\s*(?:КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)(?![\p{L}\p{Nd}_])",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Source of a method of another module, for a peek: "ОбщийМодуль.Метод" (chain = [module]) or
+    /// "Справочники.Номенклатура.Метод" (chain = [collection, object], manager module). Null if not in the dump.
+    /// </summary>
+    public (string title, string location, string code)? MethodSource(IReadOnlyList<string> chain, string method)
+    {
+        MdObject? o = null; string? path = null, title = null;
+        if (chain.Count == 1 && Config.Find(MdKind.CommonModule, chain[0]) is { } cm)
+        {
+            o = cm; path = cm.ModulePath; title = $"ОбщийМодуль.{cm.Name}";
+        }
+        else if (chain.Count == 2)
+        {
+            var k = Kinds.FirstOrDefault(x => (x.Collection[..^"Менеджер".Length]).Equals(chain[0], StringComparison.OrdinalIgnoreCase));
+            if (k != null && Config.Find(k.Kind, chain[1]) is { } obj) { o = obj; path = obj.ManagerModulePath; title = $"{k.Title}.{obj.Name} (модуль менеджера)"; }
+        }
+        if (o == null || path == null || !System.IO.File.Exists(path)) return null;
+        string[] lines;
+        try { lines = System.IO.File.ReadAllLines(path); }
+        catch (Exception ex) { Log.Debug("peek: " + ex.Message); return null; }
+        int h = Array.FindIndex(lines, l => HeaderRx.Match(l) is { Success: true } m && m.Groups["n"].Value.Equals(method, StringComparison.OrdinalIgnoreCase));
+        if (h < 0) return null;
+        int start = h;
+        while (start > 0 && lines[start - 1].TrimStart() is var t && (t.StartsWith("//") || t.StartsWith('&'))) start--;
+        int end = h;
+        while (end < lines.Length - 1 && !EndRx.IsMatch(lines[end])) end++;
+        const int Max = 60;
+        var body = lines[start..(Math.Min(end, start + Max - 1) + 1)].Select(l => l.Replace("\t", "    "));
+        string code = string.Join("\n", body) + (end - start + 1 > Max ? $"\n… ещё {end - start + 1 - Max} строк" : "");
+        return (title + "." + lines[h][(HeaderRx.Match(lines[h]).Groups["n"].Index)..].Split('(')[0], $"{System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(path)) ?? "")} · строка {h + 1}", code);
+    }
+
     // ------------------------------------------------------------------ query language
 
     /// <summary>Object names for a query table class (Справочник -> Номенклатура, ...).</summary>

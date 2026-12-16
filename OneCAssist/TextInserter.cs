@@ -31,8 +31,37 @@ internal static class TextInserter
         if (sent != inputs.Count) Log.Write($"SendInput: sent {sent}/{inputs.Count} (UIPI? run with the same rights as 1C)");
     }
 
-    public const ushort VK_LEFT = 0x25, VK_UP = 0x26, VK_END = 0x23;
-    private const ushort VK_SHIFT = 0x10;
+    public const ushort VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28, VK_END = 0x23, VK_HOME = 0x24, VK_V = 0x56;
+    public const ushort VK_SHIFT = 0x10, VK_CONTROL = 0x11;
+
+    /// <summary>Modifier + key (marked), e.g. Ctrl+Home, Ctrl+V.</summary>
+    public static void Chord(ushort modifier, ushort vk, bool extended = false)
+    {
+        var inputs = new List<Native.INPUT>
+        {
+            Key(modifier, 0, 0),
+            Key(vk, 0, extended ? KEYEVENTF_EXTENDEDKEY : 0),
+            Key(vk, 0, (extended ? KEYEVENTF_EXTENDEDKEY : 0) | Native.KEYEVENTF_KEYUP),
+            Key(modifier, 0, Native.KEYEVENTF_KEYUP),
+        };
+        Send(inputs);
+    }
+
+    /// <summary>
+    /// Taps the unassigned key 0xE8 while Alt is held: after a swallowed Alt+key, releasing Alt alone would otherwise
+    /// activate the window's menu bar (and steal the keyboard focus from the editor).
+    /// </summary>
+    public static void MaskAlt() => Send(new List<Native.INPUT> { Key(0xE8, 0, 0), Key(0xE8, 0, Native.KEYEVENTF_KEYUP) });
+
+    /// <summary>Navigation keys with Shift held: extends the selection.</summary>
+    public static void Select(params (ushort vk, int count)[] keys)
+    {
+        var inputs = new List<Native.INPUT> { Key(VK_SHIFT, 0, 0) };
+        foreach (var (vk, n) in keys)
+            for (int i = 0; i < n; i++) AddVk(inputs, vk, KEYEVENTF_EXTENDEDKEY);
+        inputs.Add(Key(VK_SHIFT, 0, Native.KEYEVENTF_KEYUP));
+        Send(inputs);
+    }
 
     /// <summary>One key press (marked: our hook ignores it).</summary>
     public static void Press(ushort vk)

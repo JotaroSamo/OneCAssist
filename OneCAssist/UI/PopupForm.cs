@@ -17,6 +17,7 @@ internal sealed class PopupForm : NoActivateForm
     private int MaxVisible => Math.Clamp(Rows, 3, 30);
     public int Rows = 10;            // visible rows (setting)
     public bool ShowFooter = true;   // key hints + position line (setting)
+    public string? FooterText;       // replaces the key hints (navigation list: title and filter)
     private const TextFormatFlags One = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter;
     private List<Suggestion> _items = new();
     private int _selected, _top, _stickyWidth;
@@ -59,6 +60,16 @@ internal sealed class PopupForm : NoActivateForm
 
         Bounds = new Rectangle(loc, size);
         if (!Visible) Show();
+        Invalidate();
+        SelectionChanged?.Invoke();
+    }
+
+    /// <summary>New items in place (the window keeps its position): filtering the navigation list.</summary>
+    public void Replace(List<Suggestion> items)
+    {
+        var loc = Location;
+        SetItems(items, 0);
+        Bounds = new Rectangle(loc, Size);
         Invalidate();
         SelectionChanged?.Invoke();
     }
@@ -186,7 +197,7 @@ internal sealed class PopupForm : NoActivateForm
         if (!ShowFooter) return;
         int fy = size.Height - _footerH;
         using (var pen = new Pen(Blend(t.Border, t.Back, 0.6))) g.DrawLine(pen, 0, fy, size.Width, fy);
-        string hints = (AcceptOnEnter ? "Tab/Enter — вставить" : "Tab — вставить") + "  ·  Ctrl+Q — описание";
+        string hints = FooterText ?? (AcceptOnEnter ? "Tab/Enter — вставить" : "Tab — вставить") + "  ·  Ctrl+Q — описание";
         var fr = new Rectangle(Pad + 6, fy, size.Width - 2 * Pad - 12, _footerH);
         if (_items.Count > 0)
         {

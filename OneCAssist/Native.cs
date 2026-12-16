@@ -13,7 +13,7 @@ internal static class Native
     public const int WS_EX_TOPMOST = 0x00000008, WS_EX_TOOLWINDOW = 0x00000080, WS_EX_NOACTIVATE = 0x08000000;
     public const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
 
-    public const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
+    public const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_RMENU = 0xA5, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
 
     /// <summary>Marker in dwExtraInfo of our own SendInput events.</summary>
     public static readonly IntPtr InjectMarker = new(0x1C8A55);
@@ -33,6 +33,23 @@ internal static class Native
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
+    [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint threadId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int ToUnicodeEx(uint vk, uint scan, byte[] state, StringBuilder buf, int cap, uint flags, IntPtr hkl);
+
+    /// <summary>The character a key gives in the foreground window's keyboard layout, or '\0'. Cheap: safe in the hook callback.</summary>
+    public static char KeyChar(uint vk, bool shift)
+    {
+        var state = new byte[256];
+        if (shift) state[VK_SHIFT] = 0x80;
+        if ((GetKeyState(0x14) & 1) != 0) state[0x14] = 1; // Caps Lock
+        uint tid = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+        var sb = new StringBuilder(4);
+        // flag 4: do not change the keyboard state (dead keys) of the system
+        int n = ToUnicodeEx(vk, 0, state, sb, sb.Capacity, 4, GetKeyboardLayout(tid));
+        return n == 1 ? sb[0] : '\0';
+    }
 
     public static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 

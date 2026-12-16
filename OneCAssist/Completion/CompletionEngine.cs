@@ -12,6 +12,7 @@ internal enum CandidateKind
     Method, ModuleVar, Param, Local, Loop, Word,
     TypeMethod, TypeProperty, Field, QueryField, Extra,
     Metadata, Snippet, QueryKeyword, QueryTable,
+    Error, Warning, Hint,           // problems list (Ctrl+Alt+E)
 }
 
 
@@ -26,6 +27,7 @@ internal sealed class Candidate
     public int Count;
     public Func<DocInfo>? Doc;
     public Snippets.Snippet? Snippet;  // live template: expanded instead of inserting Text
+    public int Index = -1;             // position in the source list (navigation items with equal texts)
     public readonly string Lower, LatA, LatB, Humps;
     public readonly int[] HumpPos;
 
@@ -69,7 +71,7 @@ internal sealed class CompletionEngine
     private List<Candidate> _moduleCands = new();
     private List<Candidate> _wordCands = new();   // identifiers of the module, built once per model
     private List<Candidate> _mdCands = new();     // common modules, object/form attributes (metadata)
-    private readonly List<Candidate> _snippets = new();
+    private List<Candidate> _snippets = new();
     private MetadataIndex? _md;
 
 
@@ -110,15 +112,7 @@ internal sealed class CompletionEngine
                 },
             });
         }
-        foreach (var sn in Snippets.All)
-        {
-            var s = sn;
-            _snippets.Add(new Candidate(sn.Name, CandidateKind.Snippet)
-            {
-                Detail = "шаблон", Bonus = 30, Snippet = sn,
-                Doc = () => new DocInfo { Title = s.Description, Subtitle = "Шаблон · Tab разворачивает", Code = Snippets.Preview(s) },
-            });
-        }
+        SetUserSnippets(Array.Empty<Snippets.Snippet>());
         if (extraWordsFile != null && File.Exists(extraWordsFile))
             foreach (var w in File.ReadAllLines(extraWordsFile).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).Distinct())
                 _extras.Add(new Candidate(w, CandidateKind.Extra)
@@ -126,6 +120,23 @@ internal sealed class CompletionEngine
                     Detail = "словарь", Bonus = 5,
                     Doc = () => new DocInfo { Title = w, Subtitle = "Слово из extra-words.txt" },
                 });
+    }
+
+    /// <summary>Templates: the user's first (a user template replaces a built-in one of the same name). Worker thread.</summary>
+    public void SetUserSnippets(IReadOnlyCollection<Snippets.Snippet> user)
+    {
+        var list = new List<Candidate>();
+        var names = new HashSet<string>(user.Select(u => u.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (var (sn, own) in user.Select(u => (u, true)).Concat(Snippets.All.Where(b => !names.Contains(b.Name)).Select(b => (b, false))))
+        {
+            var s = sn;
+            list.Add(new Candidate(sn.Name, CandidateKind.Snippet)
+            {
+                Detail = own ? "свой шаблон" : "шаблон", Bonus = 30, Snippet = sn,
+                Doc = () => new DocInfo { Title = s.Description, Subtitle = (own ? "Свой шаблон" : "Шаблон") + " · Tab разворачивает", Code = Snippets.Preview(s) },
+            });
+        }
+        _snippets = list;
     }
 
     private Candidate Builtin(BuiltinDoc d, CandidateKind kind, string subtitle, string sigil = "")
@@ -330,14 +341,46 @@ internal sealed class CompletionEngine
         IEnumerable<Candidate> pool;
         if (ctx.Sigil == '&') pool = _annotations;
         else if (ctx.Sigil == '#') pool = _preproc;
-        else if (ctx.AfterNew) pool = _types.Concat(_extras);
-        else if (ctx.AfterDot) pool = MemberPool(norm, ctx, method, allowFallback: forced || ctx.Prefix.Length > 0);
+        else if (ctx.AfterNew)
+        {
+            pool = _types.Concat(_extras);
+            if (Directives.IsClient(Directives.SideOf(method, _model?.IsFormModule == true)))
+                pool = pool.Where(c => !Directives.ServerOnlyTypes.Contains(c.Text));
+        }
+        else if (ctx.AfterDot)
+        {
+            pool = MemberPool(norm, ctx, method, allowFallback: forced || ctx.Prefix.Length > 0);
+            if (UseSnippets && ctx.Prefix.Length >= 2) pool = pool.Concat(PostfixPool(norm, ctx));
+        }
         else
         {
             pool = GeneralPool(method, caretLine);
             if (UseSnippets && AtStatementStart(norm, ctx.Prefix.Length)) pool = _snippets.Concat(pool);
         }
         return pool;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex PostfixExprRx = new(
+        @"^[\p{L}_][\p{L}\p{Nd}_]*(?:\.[\p{L}_][\p{L}\p{Nd}_]*|\([^()]*\)|\[[^\[\]]*\])*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>"Выражение.дк": postfix templates when the expression starts the statement.</summary>
+    internal static IEnumerable<Candidate> PostfixPool(string norm, CodeContext ctx)
+    {
+        if (ctx.DotIndex < 0 || norm.Length - ctx.Prefix.Length != ctx.DotIndex + 1) yield break;
+        int lineStart = norm.LastIndexOf('\n', Math.Max(0, ctx.DotIndex - 1)) + 1;
+        int exprStart = lineStart;
+        while (exprStart < ctx.DotIndex && norm[exprStart] is ' ' or '\t') exprStart++;
+        string expr = norm[exprStart..ctx.DotIndex];
+        if (!PostfixExprRx.IsMatch(expr) || ModuleModel.ReservedWords.Contains(expr) || !AtStatementStart(norm, norm.Length - exprStart)) yield break;
+        foreach (var (name, desc, body) in Snippets.PostfixAll)
+        {
+            var sn = new Snippets.Snippet(name, desc, body.Replace("{e}", expr), expr);
+            yield return new Candidate(name, CandidateKind.Snippet)
+            {
+                Detail = "постфикс", Snippet = sn,
+                Doc = () => new DocInfo { Title = desc, Subtitle = "Постфиксный шаблон · Tab разворачивает", Code = Snippets.Preview(sn) },
+            };
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex StatementEndRx = new(
@@ -389,7 +432,7 @@ internal sealed class CompletionEngine
         foreach (var c in pool)
         {
             if (q.Length > 0 && c.Lower == ql && c.Count <= 1 && c.Kind is CandidateKind.Word or CandidateKind.Local) continue;
-            if (q.Length > 0 && c.Text == q) continue;
+            if (q.Length > 0 && c.Text == q && c.Snippet?.Postfix == null) continue; // "Массив.дк" fully typed still expands
             int score; int[]? hl;
             if (q.Length == 0) { score = 1; hl = null; }
             else if (c.MatchFrom > 0 && c.MatchFrom + q.Length <= c.Text.Length) { score = 1000 - c.Text.Length; hl = Enumerable.Range(c.MatchFrom, q.Length).ToArray(); }
@@ -444,7 +487,29 @@ internal sealed class CompletionEngine
             foreach (var c in _wordCands)
                 if (!known.Contains(c.Text) && !foreign.Contains(c.Text)) list.Add(c);
         }
-        return list;
+        var side = Directives.SideOf(method, model?.IsFormModule == true);
+        return side == ExecSide.Unknown ? list : list.Where(c => AvailableOn(c, side));
+    }
+
+    /// <summary>Client/server rules of form modules: what may be used in a method with this directive.</summary>
+    private bool AvailableOn(Candidate c, ExecSide side)
+    {
+        var model = _model!;
+        switch (c.Kind)
+        {
+            case CandidateKind.Method:
+                var callee = model.Methods.FirstOrDefault(x => x.Name.Equals(c.Text, StringComparison.OrdinalIgnoreCase));
+                return callee == null || Directives.CanCall(side, Directives.SideOf(callee, true));
+            case CandidateKind.GlobalProperty:
+                return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text));
+            case CandidateKind.Field when model.Owner?.Form != null:
+                return !Directives.NoContext(side); // form attributes
+            case CandidateKind.Metadata when _md?.Config.Find(OneCAssist.Metadata.MdKind.CommonModule, c.Text) is { } cm:
+                if (Directives.IsClient(side)) return cm.Client || cm.ServerCall;
+                if (Directives.IsServer(side)) return cm.Server;
+                return true;
+        }
+        return !(Directives.NoContext(side) && Directives.FormContext.Contains(c.Text));
     }
 
     private IEnumerable<Candidate> MemberPool(string norm, CodeContext ctx, MethodInfo? method, bool allowFallback)
@@ -532,6 +597,14 @@ internal sealed class CompletionEngine
     }
 
     // ------------------------------------------------------------------ scoring
+
+    /// <summary>Score of one candidate for a typed filter (navigation list). Pure: safe on any thread.</summary>
+    public static (int score, int[]? highlight) Match(Candidate c, string q)
+    {
+        string ql = q.ToLowerInvariant();
+        bool latin = Translit.IsLatin(q);
+        return Score(c, q, ql, latin, latin ? Translit.SwapLayout(ql) : null);
+    }
 
     private static (int, int[]?) Score(Candidate c, string q, string ql, bool latin, string? swapped)
     {

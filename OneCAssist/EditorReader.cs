@@ -122,6 +122,102 @@ internal static class EditorReader
         catch { return null; } // ElementNotAvailable, COMException, InvalidOperation: UIA across processes
     }
 
+    /// <summary>
+    /// Selects text from (line1, col1) to (line2, col2) — or puts the caret there when both are equal — through UIA,
+    /// so folded regions do not matter (arrow keys skip them). Positions are in lines of the normalized text.
+    /// UIA may count a CR LF pair as one or two characters: both are tried and the result is checked by reading back.
+    /// Returns false if the editor does not support it or the check fails.
+    /// </summary>
+    public static bool Select(TextPattern tp, int line1, int col1, int line2, int col2, string? expected)
+    {
+        try
+        {
+            string raw = tp.DocumentRange.GetText(-1);
+            string norm = raw.Replace("\r\n", "\n").Replace('\r', '\n');
+            int ns = NormOffset(norm, line1, col1), ne = NormOffset(norm, line2, col2);
+            if (ns < 0 || ne < ns) return false;
+            string anchor = norm[Math.Max(0, ns - 60)..ns];
+            string after = norm[ns..Math.Min(norm.Length, ns + 40)];
+            foreach (bool crlfAsTwo in new[] { true, false })
+            {
+                if (!crlfAsTwo && raw.IndexOf('\r') < 0) break; // no CR at all: one try is enough
+                int s = crlfAsTwo ? RawOffset(raw, ns) : ns, e = crlfAsTwo ? RawOffset(raw, ne) : ne;
+                var r = tp.DocumentRange.Clone();
+                r.MoveEndpointByRange(TextPatternRangeEndpoint.End, r, TextPatternRangeEndpoint.Start);
+                if (e > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, e);
+                if (s > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, s);
+                r.Select();
+                try { r.ScrollIntoView(false); } catch { } // the editor may not scroll by itself on a programmatic selection
+                for (int i = 0; i < 6; i++)
+                {
+                    System.Threading.Thread.Sleep(25);
+                    var sel = tp.GetSelection();
+                    if (sel.Length == 0) continue;
+                    if (expected != null)
+                    {
+                        if (sel[0].GetText(-1).Replace("\r\n", "\n").Replace('\r', '\n') == expected) return true;
+                    }
+                    else if (CaretMatches(sel[0], anchor, after)) return true;
+                }
+            }
+        }
+        catch (Exception ex) { Log.Debug("UIA Select: " + ex.Message); }
+        return false;
+    }
+
+    /// <summary>Is the caret (an empty selection) right at (line, col)? Checked by the text on both sides of it.</summary>
+    public static bool CaretIs(TextPattern tp, int line, int col)
+    {
+        try
+        {
+            string norm = tp.DocumentRange.GetText(-1).Replace("\r\n", "\n").Replace('\r', '\n');
+            int ns = NormOffset(norm, line, col);
+            var sel = tp.GetSelection();
+            return ns >= 0 && sel.Length > 0 && sel[0].GetText(1).Length == 0
+                   && CaretMatches(sel[0], norm[Math.Max(0, ns - 60)..ns], norm[ns..Math.Min(norm.Length, ns + 40)]);
+        }
+        catch (Exception ex) { Log.Debug("UIA CaretIs: " + ex.Message); return false; }
+    }
+
+    private static bool CaretMatches(TextPatternRange sel, string anchor, string after)
+    {
+        var c = sel.Clone();
+        c.MoveEndpointByRange(TextPatternRangeEndpoint.End, c, TextPatternRangeEndpoint.Start);
+        var d = c.Clone();
+        c.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -anchor.Length - 2);
+        d.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, after.Length + 2);
+        string before = c.GetText(-1).Replace("\r\n", "\n").Replace('\r', '\n');
+        string next = d.GetText(-1).Replace("\r\n", "\n").Replace('\r', '\n');
+        return before.EndsWith(anchor, StringComparison.Ordinal) && next.StartsWith(after, StringComparison.Ordinal);
+    }
+
+    /// <summary>Offset of (line, col) in normalized text (\n only), or -1.</summary>
+    private static int NormOffset(string norm, int line, int col)
+    {
+        int pos = 0;
+        for (int l = 0; l < line; l++)
+        {
+            int nl = norm.IndexOf('\n', pos);
+            if (nl < 0) return -1;
+            pos = nl + 1;
+        }
+        int end = norm.IndexOf('\n', pos);
+        int len = (end < 0 ? norm.Length : end) - pos;
+        return pos + Math.Min(col, len);
+    }
+
+    /// <summary>Raw offset for a normalized one: each CR LF before it counts as two characters.</summary>
+    private static int RawOffset(string raw, int normOffset)
+    {
+        int n = 0, i = 0;
+        while (i < raw.Length && n < normOffset)
+        {
+            if (raw[i] == '\r' && i + 1 < raw.Length && raw[i + 1] == '\n') i += 2; else i++;
+            n++;
+        }
+        return i;
+    }
+
     public static string FullText(TextPattern tp)
     {
         try { return tp.DocumentRange.GetText(-1); }

@@ -21,6 +21,9 @@ internal sealed class Theme
         CandidateKind.Field or CandidateKind.QueryField => Field,
         CandidateKind.QueryKeyword or CandidateKind.Snippet => Keyword,
         CandidateKind.Metadata or CandidateKind.QueryTable => Type,
+        CandidateKind.Error => Color.FromArgb(0xE0, 0x4F, 0x4F),
+        CandidateKind.Warning => Color.FromArgb(0xE5, 0xA5, 0x2B),
+        CandidateKind.Hint => Color.FromArgb(0x4A, 0x9A, 0xD9),
         _ => Variable,
     };
 
@@ -46,6 +49,8 @@ internal sealed class Theme
         CandidateKind.Snippet => "⌁",
         CandidateKind.QueryKeyword => "K",
         CandidateKind.QueryTable => "▦",
+        CandidateKind.Error or CandidateKind.Warning => "!",
+        CandidateKind.Hint => "?",
         _ => "w",
     };
 

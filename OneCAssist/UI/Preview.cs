@@ -36,7 +36,126 @@ internal static class Preview
             Render(Theme.All[1], items, 1, "\tРезультат = Зап", si, Path.Combine(dir, "compact-7pt.png"), 7f, 6, false);
         }
         Scenes(dir);
+        NavScenes(dir);
+        HintScene(dir);
+        TrayScenes(dir);
         return 0;
+    }
+
+    /// <summary>The navigation list: module structure and problems.</summary>
+    private static void NavScenes(string dir)
+    {
+        var theme = Theme.All.First(t => t.Name.Contains("Darcula"));
+        var model = new ModuleModel(SelfTest.Module);
+        var st = Navigation.Structure(model);
+        RenderNav(theme, st, 1, "Структура модуля: 3 метода  ·  Enter — перейти  ·  Esc", "\t// Ctrl+Alt+M", Path.Combine(dir, "scene-structure.png"));
+        const string bad = "&НаКлиенте\nПроцедура Записать(Команда)\n\tЗаписатьНаСервер();\n\tСсылка = Справочники.Валюты.ПустаяСсылка();\n\tЕсли Ссылка = Неопределено Тогда;\n\tКонецЕсли\n\tСообщить(1);\nКонецПроцедуры\n\n" +
+                           "&НаСервере\nПроцедура ЗаписатьНаСервере()\n\tПерем Лишняя;\n\tЗаписать(Неопределено);\nКонецПроцедуры\n";
+        var bm = new ModuleModel(bad);
+        var items = Diagnostics.Check(bm).Select(p => new NavItem(p.Line, p.Col, $"{p.Line + 1}: {p.Message}", bm.MethodAt(p.Line)?.Name ?? "",
+            p.Severity switch { Severity.Error => CandidateKind.Error, Severity.Warning => CandidateKind.Warning, _ => CandidateKind.Hint })).ToList();
+        RenderNav(theme, items, 0, $"Проблемы: {items.Count}  ·  Enter — перейти  ·  Esc", "\t// Ctrl+Alt+E", Path.Combine(dir, "scene-problems.png"));
+    }
+
+    /// <summary>The problem of the caret line with its quick fix, and the rename input.</summary>
+    private static void HintScene(string dir)
+    {
+        var theme = Theme.All.First(t => t.Name.Contains("Darcula"));
+        using var fonts = new UiFonts(10f);
+        using var hint = new HintForm();
+        hint.ApplyStyle(theme, fonts);
+        hint.SetForPreview(CandidateKind.Hint, "Метод «ЗаписатьНаСервере» не объявлен в модуле", "Alt+Enter — Создать процедуру &НаСервере ЗаписатьНаСервере()");
+        const int margin = 24;
+        using var codeFont = new Font("Courier New", 10f);
+        using var bmp = new Bitmap(hint.Width + 2 * margin, hint.Height + 2 * margin + 24, PixelFormat.Format24bppRgb);
+        using var g = Graphics.FromImage(bmp);
+        var editorBack = PopupForm.Blend(theme.Back, Color.Black, 0.8);
+        g.Clear(editorBack);
+        using (var b = hint.Snapshot()) g.DrawImage(b, margin, margin);
+        TextRenderer.DrawText(g, "    ЗаписатьНаСервере();", codeFont, new Point(margin, margin + hint.Height + 6), Color.Gainsboro, TextFormatFlags.NoPadding);
+        string file = Path.Combine(dir, "scene-hint.png");
+        bmp.Save(file, ImageFormat.Png);
+        Console.WriteLine($"scene-hint: {file}");
+
+        var rename = new System.Collections.Generic.List<NavItem> { new(0, 0, "ИтогоПоДокументу", "4 места в методе Записать", CandidateKind.Local) };
+        RenderNav(theme, rename, 0, "Новое имя для «Сумма»  ·  Enter  ·  Esc", "	Сумма = Сумма + Строка.Сумма; // Ctrl+Alt+R",
+            Path.Combine(dir, "scene-rename.png"));
+    }
+
+    private static void RenderNav(Theme theme, System.Collections.Generic.List<NavItem> nav, int selected, string footer, string codeLine, string file)
+    {
+        using var fonts = new UiFonts(10f);
+        using var popup = new PopupForm { Rows = 12, FooterText = footer };
+        popup.ApplyStyle(theme, fonts);
+        popup.SetItems(nav.Select(n => new Suggestion(new Candidate(n.Text, n.Kind) { Detail = n.Detail }, 0, null)).ToList(), selected);
+        const int margin = 24;
+        using var codeFont = new Font("Courier New", 10f);
+        using var bmp = new Bitmap(popup.Width + 2 * margin, popup.Height + 2 * margin + 24, PixelFormat.Format24bppRgb);
+        using var g = Graphics.FromImage(bmp);
+        var editorBack = PopupForm.Luma(theme.Back) < 0.5 ? PopupForm.Blend(theme.Back, Color.Black, 0.8) : Color.White;
+        g.Clear(editorBack);
+        TextRenderer.DrawText(g, codeLine, codeFont, new Point(margin, margin), PopupForm.Luma(editorBack) < 0.5 ? Color.Gainsboro : Color.Black,
+            TextFormatFlags.NoPadding | TextFormatFlags.ExpandTabs);
+        using (var b = popup.Snapshot()) g.DrawImage(b, margin, margin + 24);
+        bmp.Save(file, ImageFormat.Png);
+        Console.WriteLine($"{Path.GetFileNameWithoutExtension(file)}: {file}");
+    }
+
+    /// <summary>The tray menu with one submenu open, in a dark and a light theme.</summary>
+    private static void TrayScenes(string dir)
+    {
+        foreach (var theme in new[] { Theme.All.First(t => t.Name.Contains("Darcula")), Theme.All.First(t => t.Name.Contains("Rider Light")) })
+        {
+            using var m = new TrayMenu();
+            bool on = true;
+            m.Header("OneCAssist " + Program.Version, () => "● Активен · проблем в модуле: 2");
+            var root = m.Strip.Items;
+            m.Toggle(root, "Подсказки включены", () => on, _ => { }, "двойной клик");
+            m.Separator(root);
+            m.Sub(root, "Внешний вид");
+            var compl = m.Sub(root, "Автодополнение");
+            m.Sub(root, "Форматирование кода");
+            m.Sub(root, "Метаданные конфигурации");
+            m.Sub(root, "Горячие клавиши");
+            m.Separator(root);
+            m.Toggle(root, "Запускать вместе с Windows", () => false, _ => { });
+            m.Action(root, "Открыть лог", () => { });
+            m.Action(root, "Выход", () => { });
+            var c = compl.DropDownItems;
+            m.Toggle(c, "Панель описания", () => true, _ => { }, "Ctrl+Q");
+            m.Toggle(c, "Подсказка параметров при вводе «(»", () => true, _ => { });
+            m.Toggle(c, "Enter тоже вставляет", () => true, _ => { });
+            m.Toggle(c, "Скобки у методов", () => false, _ => { });
+            m.Separator(c);
+            m.Toggle(c, "Шаблоны и постфиксы (Если…, Массив.дк)", () => true, _ => { }, "Tab");
+            m.Action(c, "Свои шаблоны… (открыть файл)", () => { });
+            m.Separator(c);
+            m.Toggle(c, "Проблема строки над курсором", () => true, _ => { }, "Alt+Enter");
+            m.ApplyTheme(theme);
+            compl.Select();
+
+            using var a = Snap(m.Strip);
+            using var b = Snap(compl.DropDown);
+            int y = compl.Bounds.Top;
+            using var bmp = new Bitmap(a.Width + b.Width + 48, Math.Max(a.Height, y + b.Height) + 48, PixelFormat.Format24bppRgb);
+            using var g = Graphics.FromImage(bmp);
+            g.Clear(PopupForm.Luma(theme.Back) < 0.5 ? Color.FromArgb(32, 32, 36) : Color.FromArgb(225, 228, 234));
+            g.DrawImage(a, 24, 24);
+            g.DrawImage(b, 24 + a.Width - 4, 24 + y);
+            string file = Path.Combine(dir, $"tray-menu-{(PopupForm.Luma(theme.Back) < 0.5 ? "dark" : "light")}.png");
+            bmp.Save(file, ImageFormat.Png);
+            Console.WriteLine($"tray: {file}");
+        }
+    }
+
+    private static Bitmap Snap(ToolStrip s)
+    {
+        s.PerformLayout();
+        var size = s.GetPreferredSize(Size.Empty);
+        s.Size = size;
+        var bmp = new Bitmap(size.Width, size.Height);
+        s.DrawToBitmap(bmp, new Rectangle(Point.Empty, size));
+        return bmp;
     }
 
     /// <summary>Feature screenshots for the README (Darcula), built on the sample configuration dump.</summary>

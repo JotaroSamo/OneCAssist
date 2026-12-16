@@ -138,6 +138,11 @@ internal static class SelfTest
         Check(CodeContext.Parse("\t// Соо").InStringOrComment, "в комментарии");
 
         SnippetAndQueryChecks();
+        FormatterChecks();
+        NavigationChecks();
+        DiagnosticsChecks();
+        EditingChecks();
+        DirectiveChecks();
         MetadataChecks();
 
         Console.WriteLine(_fail == 0 ? "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" : $"ПРОВАЛЕНО: {_fail}");
@@ -164,6 +169,14 @@ internal static class SelfTest
         var lines = Snippets.Lines(Snippets.All.First(x => x.Name == "Если…").Body);
         Check(lines.Count == 3 && lines[0].caret == 5 && lines[1].indent == 1 && lines[2].text == "КонецЕсли;", "разбор шаблона Если");
         Check(Snippets.All.All(x => x.Body.Split("$0").Length == 2), "у каждого шаблона ровно один $0");
+        var user = Snippets.ParseUser(Snippets.UserFileSample + "\n== Мой | Описание\nЕсли А Тогда\n    Б = 1;\nКонецЕсли;\n\n== Пустой\n\n== Два$ | x\nА = $0;\nБ = $0;\n== Обл\n#Область $0\n#КонецОбласти\n");
+        Check(user.Count == 5 && user[4].Body == "#Область $0\n#КонецОбласти" && user[2].Name == "Мой" && user[2].Body == "Если А Тогда\n\tБ = 1;\nКонецЕсли;$0" && user[3].Body == "А = $0;\nБ = ;"
+              && user.All(x => x.Body.Split("$0").Length == 2), "разбор своих шаблонов: " + string.Join(" | ", user.Select(x => x.Name + "=" + x.Body)));
+        e.SetUserSnippets(user);
+        Expect(e, b, "Мо", "Мой");
+        Expect(e, b, "МенеджерЗ", "МенеджерЗаписи…");
+        e.SetUserSnippets(Array.Empty<Snippets.Snippet>());
+        NotExpect(e, b, "Мо", "Мой");
 
         // query text without metadata
         string q = b + "Запрос.Текст = \"ВЫБРАТЬ\n\t|\tТ.Количество,\n\t|\tТ.Цена\n\t|ИЗ\n\t|\tРегистрНакопления.Х КАК Т\n\t|";
@@ -186,6 +199,257 @@ internal static class SelfTest
         NotExpect(e, b, "А = \"просто текст Сооб", "Сообщить");  // ordinary strings: nothing
         Check(QueryCompletion.Extract("А = \"просто текст") == null, "обычная строка — не запрос");
         Check(QueryCompletion.Extract("Т = \"ВЫБРАТЬ\n|\tПоле\n|ИЗ") != null, "многострочный запрос распознан");
+    }
+
+    private static void Same(string actual, string expected, string what)
+    {
+        bool ok = actual == expected;
+        if (!ok) _fail++;
+        Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}");
+        if (!ok)
+        {
+            var a = actual.Split('\n'); var b = expected.Split('\n');
+            for (int i = 0; i < Math.Max(a.Length, b.Length); i++)
+            {
+                string x = i < a.Length ? a[i] : "<нет>", y = i < b.Length ? b[i] : "<нет>";
+                if (x != y) Console.WriteLine($"     стр. {i + 1}: получено «{x.Replace("\t", "→")}», ожидалось «{y.Replace("\t", "→")}»");
+            }
+        }
+    }
+
+    private static void FormatterChecks()
+    {
+        Same(Formatter.Format(
+            "процедура Тест(а,б)\nесли а=1 тогда\nсообщить(\"x\" ,1);\n   иначеесли б<>-2 тогда\nДля каждого Стр из Т цикл\n" +
+            "Стр.Сумма=Стр.Цена*Стр.Количество;\nконеццикла;\nиначе\nЗапрос.Текст = \"ВЫБРАТЬ\n|  Поле  \n|ИЗ Т\";\nконецесли;\n\n\n" +
+            "возврат;   \nКонецПроцедуры"),
+            "Процедура Тест(а, б)\n\tЕсли а = 1 Тогда\n\t\tСообщить(\"x\", 1);\n\tИначеЕсли б <> -2 Тогда\n\t\tДля Каждого Стр Из Т Цикл\n" +
+            "\t\t\tСтр.Сумма = Стр.Цена * Стр.Количество;\n\t\tКонецЦикла;\n\tИначе\n\t\tЗапрос.Текст = \"ВЫБРАТЬ\n\t\t|  Поле  \n\t\t|ИЗ Т\";\n" +
+            "\tКонецЕсли;\n\n\tВозврат;\nКонецПроцедуры",
+            "форматирование: отступы, пробелы, регистр, строки запроса, пустые строки");
+        Same(Formatter.Format(
+            "Функция Ф(Знач А,\n          Б = 0) Экспорт\nРезультат = А +\nБ;\nЕсли А > 0\nи Б > 0 Тогда\nВозврат -А;\nКонецЕсли;\nВозврат Результат\nКонецФункции"),
+            "Функция Ф(Знач А,\n\t\t  Б = 0) Экспорт\n\tРезультат = А +\n\t\tБ;\n\tЕсли А > 0\n\t\tИ Б > 0 Тогда\n\t\tВозврат -А;\n\tКонецЕсли;\n\tВозврат Результат\nКонецФункции",
+            "форматирование: перенесённые строки и заголовок");
+        Same(Formatter.Format("А=?(Б,1,2);//комм\nД='20200101';М[0]=Ф(-1)[1];С = Новый Структура(\"А,Б\");Если.Х = 1;Т.Выполнить ();"),
+            "А = ?(Б, 1, 2); //комм\nД = '20200101'; М[0] = Ф(-1)[1]; С = Новый Структура(\"А,Б\"); Если.Х = 1; Т.Выполнить();",
+            "форматирование: тернарный оператор, даты, индексы, члены с именами ключевых слов");
+        Same(Formatter.Format("Процедура А()\nЕсли Б Тогда\nВ = 1;\nПроцедура Б()\nГ = 1;\nКонецПроцедуры"),
+            "Процедура А()\n\tЕсли Б Тогда\n\t\tВ = 1;\nПроцедура Б()\n\tГ = 1;\nКонецПроцедуры",
+            "форматирование: незакрытый Если не сдвигает следующий метод");
+        Same(Formatter.Format("#Область Х\n&НаКлиенте\nПроцедура А()\n#Если Сервер Тогда\nА = 1; // х\n#КонецЕсли\nКонецПроцедуры\n#КонецОбласти"),
+            "#Область Х\n&НаКлиенте\nПроцедура А()\n#Если Сервер Тогда\n\tА = 1; // х\n#КонецЕсли\nКонецПроцедуры\n#КонецОбласти",
+            "форматирование: области и препроцессор");
+        Same(Formatter.Format("\tЗапись.Валюта = Валюта;\n\tЗапись.Курс = Курс;\n\tЗапись.Период = Дата;", new FormatOptions { AlignAssignments = true }),
+            "Запись.Валюта = Валюта;\nЗапись.Курс   = Курс;\nЗапись.Период = Дата;",
+            "форматирование: выравнивание =");
+        Same(Formatter.Format("Т = \"А\n\n|Б  =  В\";\nГ=1;"), "Т = \"А\n\n|Б  =  В\";\nГ = 1;", "форматирование: пустая строка внутри литерала не портит его");
+        Same(Formatter.Format("Т = \"незакрытая строка   \nА=1;"), "Т = \"незакрытая строка   \nА = 1;", "форматирование: незакрытая строка не трогается");
+        Same(Formatter.Format(Module), ModuleModel.Normalize(Module), "форматирование: аккуратный модуль не меняется");
+        string dirty = Formatter.Format(Module.Replace("\t", "").Replace(" = ", "=").Replace(", ", ","));
+        Same(Formatter.Format(dirty), dirty, "форматирование: повторный прогон ничего не меняет");
+        var fl = Formatter.FormatLines("А=1;\n\n\n\nБ=2;".Split('\n'), new FormatOptions());
+        Check(fl.Length == 5 && fl[1] == "" && fl[2] == null && fl[3] == null && fl[4] == "Б = 2;", "FormatLines: строки соответствуют 1:1, лишние пустые = null");
+    }
+
+    private static void NavigationChecks()
+    {
+        var m = new ModuleModel(Module);
+        int caret = Module[..Module.IndexOf("\t// СуммаКомментарий", StringComparison.Ordinal)].Count(c => c == '\n');
+        Check(Navigation.WordAt("\tА = Табл", "ица.Колонки") == ("Таблица", false), "слово под кареткой");
+        Check(Navigation.WordAt("Выборка.Сле", "дующий()") == ("Следующий", true), "член под кареткой");
+        var def = Navigation.Definition(m, caret, "Таблица", false);
+        Check(def != null && m.Lines[def.Line].Contains("Таблица = Новый ТаблицаЗначений") && def.Col == 1, $"определение локальной переменной: {def}");
+        def = Navigation.Definition(m, caret, "ЗаполнитьТовары", false);
+        Check(def?.Line == m.Methods.First(x => x.Name == "ЗаполнитьТовары").StartLine, $"определение метода: {def}");
+        def = Navigation.Definition(m, caret, "Отбор", false);
+        Check(def?.Line == m.Methods.First(x => x.Name == "ЗаполнитьТовары").StartLine, "определение параметра");
+        Check(Navigation.Definition(m, caret, "ЧужаяПеременная", false) == null, "чужая локальная — не определение");
+        var uses = Navigation.Usages(m, caret, "Запрос", false);
+        Check(uses.Count == 3 && uses.All(u => !u.Text.Contains("ВЫБРАТЬ\"")) && uses[0].Detail == "объявление", $"использования локальной переменной: {uses.Count}");
+        uses = Navigation.Usages(m, caret, "Товары", true);
+        Check(uses.Count >= 4, $"использования члена после точки: {uses.Count}");
+        Check(Navigation.Usages(m, caret, "СуммаКомментарий", false).Count == 0, "комментарии не считаются использованием");
+        var st = Navigation.Structure(m);
+        Check(st.Count == 3 && st[0].Info == "ТоварыКоличествоПриИзменении" && st[1].Detail.StartsWith("&НаСервере"), "структура модуля");
+    }
+
+    private static void EditingChecks()
+    {
+        // quick fix: create the missing server method
+        string fm = "&НаКлиенте\nПроцедура Записать(Команда)\n\tЗаписатьНаСервере(Команда, 5);\n\tИтог = ПолучитьКурсНаСервере(Дата);\nКонецПроцедуры";
+        var fp = Diagnostics.Check(new ModuleModel(fm)).Where(x => x.Fix != null).ToList();
+        Check(fp.Count == 2 && fp[0].Fix!.Text == "\n\n&НаСервере\nПроцедура ЗаписатьНаСервере(Команда, Параметр2)\n\t\nКонецПроцедуры"
+              && fp[0].Fix!.Line == 4 && fp[0].Fix!.Col == 14 && fp[0].Fix!.CaretLine == 8
+              && fp[1].Fix!.Text.Contains("Функция ПолучитьКурсНаСервере(Дата)\n\t\n\tВозврат Неопределено;\nКонецФункции"),
+            "Alt+Enter: заготовка серверного метода: " + string.Join(" | ", fp.Select(x => x.Fix!.Title + " → " + x.Fix.Text.Replace("\n", "⏎"))));
+        var semi = Diagnostics.Check(new ModuleModel("Процедура А()\n\tБ = 1\n\tВ = 2;\nКонецПроцедуры")).FirstOrDefault(x => x.Fix != null);
+        Check(semi?.Fix is { Text: ";", Line: 1, Col: 6, EndCol: 6 }, $"Alt+Enter: поставить «;» ({semi?.Message} {semi?.Fix})");
+
+        var last = Diagnostics.Check(new ModuleModel("&НаКлиенте\nПроцедура А()\n\tЕсли Истина Тогда\n\t\tБ()\n\tКонецЕсли;\n\tЭлементы.Т.Сумма\n\t\t= 1\nКонецПроцедуры\nПроцедура Б()\nКонецПроцедуры"));
+        Check(last.Count(x => x.Severity == Severity.Hint && x.Fix?.Text == ";") == 2 && last.All(x => x.Severity == Severity.Hint),
+            "последний оператор блока без «;» — мягкая подсказка, не ошибка: " + string.Join("; ", last.Select(p => $"{p.Line + 1}: {p.Message}")));
+
+        // rename
+        string rm = "&НаКлиенте\nПроцедура Тест(Команда)\n\tСумма = 1;\n\tСумма = Сумма + 1;\n" +
+                    "\tОповещение = Новый ОписаниеОповещения(\"ПослеВопроса\", ЭтотОбъект);\n\tПослеВопроса(Сумма, Неопределено);\nКонецПроцедуры\n\n" +
+                    "&НаКлиенте\nПроцедура ПослеВопроса(Результат, Параметры) Экспорт\n\tСумма = 5;\nКонецПроцедуры";
+        var rmod = new ModuleModel(rm);
+        var (r1, e1) = Navigation.Rename(rmod, 3, "Сумма", false, "Итого");
+        Check(r1 is { From: 2, To: 5, Count: 4 } && r1.NewLines[3] == "\tПослеВопроса(Итого, Неопределено);", "переименование локальной: только свой метод " + e1);
+        var (r2, e2) = Navigation.Rename(rmod, 5, "ПослеВопроса", false, "ПриОтвете");
+        Check(r2 is { From: 4, To: 9, Count: 3, Exported: true } && r2.NewLines[0].Contains("\"ПриОтвете\""), "переименование метода вместе с именем в ОписаниеОповещения " + e2);
+        Check(Navigation.Rename(rmod, 3, "Сумма", false, "Команда").error != null, "переименование: конфликт с параметром");
+        Check(Navigation.Rename(rmod, 3, "Сумма", false, "Если").error != null, "переименование: ключевое слово недопустимо");
+        Check(Navigation.Rename(rmod, 2, "Тест", false, "Тест2").error?.Contains("обработчик") == true, "переименование: обработчик команды формы не трогаем");
+        string sh = "Перем Счет;\nПроцедура А()\n\tСчет = 1;\n\tС = Новый Структура(\"А\");\nКонецПроцедуры\nПроцедура Б(Счет)\n\tСчет = 2;\nКонецПроцедуры";
+        var shm = new ModuleModel(sh);
+        var (r3, e3) = Navigation.Rename(shm, 2, "Счет", false, "Счетчик");
+        Check(r3 is { From: 0, To: 2, Count: 2 }, "переименование переменной модуля не задевает одноимённый параметр " + e3);
+        var (r4, _) = Navigation.Rename(shm, 2, "А", false, "Б2");
+        Check(r4 is { Count: 1 } && r4.NewLines.All(l => !l.Contains("\"Б2\"")), "переименование метода: посторонняя строка \"А\" не меняется");
+
+        // doc comment
+        var dc = Navigation.DocComment(rmod, rmod.Methods[1]);
+        Check(dc is { line: 8, caretLine: 8, caretCol: 3 } && dc.Value.text.StartsWith("// \n//\n// Параметры:\n//  Результат - Произвольный - \n//  Параметры - Произвольный - \n//\n"),
+            "описание метода в стиле БСП над директивой: " + dc?.text.Replace("\n", "⏎"));
+        Check(Navigation.DocComment(new ModuleModel("// есть\nПроцедура А()\nКонецПроцедуры"), new ModuleModel("// есть\nПроцедура А()\nКонецПроцедуры").Methods[0]) == null,
+            "описание метода: не дублируется");
+
+        // postfix templates
+        var e = new CompletionEngine();
+        e.SetModel(new ModuleModel(Module));
+        string b = Module[..Module.IndexOf("\t// СуммаКомментарий", StringComparison.Ordinal)];
+        Expect(e, b, "Таблица.дк", "дк");
+        Expect(e, b, "Таблица.Добавить().зз", "зз");
+        NotExpect(e, b, "А = Таблица.дк", "дк");
+        var pf = CompletionEngine.PostfixPool("\tТаблица.дк", CodeContext.Parse("\tТаблица.дк")).First();
+        Check(pf.Snippet is { Postfix: "Таблица" } sn && sn.Body.StartsWith("Для Каждого Элемент Из Таблица Цикл"), "постфикс .дк разворачивается с выражением");
+    }
+
+    private static void DiagnosticsChecks()
+    {
+        Check(Diagnostics.Check(new ModuleModel(Module)).Count == 0,
+            "в чистом модуле проблем нет: " + string.Join("; ", Diagnostics.Check(new ModuleModel(Module)).Select(p => $"{p.Line + 1}: {p.Message}")));
+        string bad = @"
+&НаКлиенте
+Процедура Клиент()
+	Ссылка = Справочники.Валюты.НайтиПоКоду(""1"");
+	Т = Новый ТаблицаЗначений;
+	Если Т = 1 Тогда;
+		Сервер();;
+	КонецЕсли
+	Сообщить(1);
+КонецПроцедуры
+
+&НаСервере
+Процедура Сервер()
+	Перем Лишняя;
+	Клиент();
+	Для Каждого Стр Из Т Цикл
+	КонецЕсли;
+	ЗаполнитьТовар();
+	Возврат 1;
+КонецПроцедуры
+
+&НаСервереБезКонтекста
+Функция БезКонтекста()
+	Сервер();
+	Элементы.Поле.Видимость = Ложь;
+	Пока Истина Цикл
+	Возврат 0;
+КонецФункции
+
+Процедура ЗаполнитьТовары()
+КонецПроцедуры
+
+Процедура ЗаполнитьТовары()
+КонецПроцедуры";
+        var probs = Diagnostics.Check(new ModuleModel(bad));
+        void Has(string text, int line)
+        {
+            bool ok = probs.Any(p => p.Message.Contains(text) && p.Line + 1 == line);
+            Check(ok, $"проблема «{text}» в строке {line}" + (ok ? "" : ": " + string.Join("; ", probs.Select(p => $"{p.Line + 1}: {p.Message}"))));
+        }
+        Has("Справочники", 4);
+        Has("ТаблицаЗначений", 5);
+        Has("после Тогда", 6);
+        Has("Лишняя «;»", 7);
+        Has("Нет «;» после КонецЕсли", 8);
+        Has("объявлена, но не используется", 14);
+        Has("«Клиент» нельзя вызвать из &НаСервере", 15);
+        Has("закрывает «Для»", 17);
+        Has("Возможно, «ЗаполнитьТовары»", 18);
+        Has("Процедура не может возвращать значение", 19);
+        Has("«Сервер» нельзя вызвать из &НаСервереБезКонтекста", 24);
+        Has("контекст формы недоступен", 25);
+        Has("Не закрыт блок «Пока»", 26);
+        Has("уже объявлен", 33);
+        Check(!probs.Any(p => p.Line + 1 == 9), "Сообщить — известная функция, проблем нет");
+        var semi = Diagnostics.Check(new ModuleModel("&НаСервере\nПроцедура ЗаписатьНаСервере()\n\tЗапись = РегистрыСведений.КурсыВалют.СоздатьМенеджерЗаписи();\n" +
+            "\tЗапись.Валюта = Валюта\n\tЗапись.Курс = Курс;\n\tЗапись.Период = Дата\n\n\tЗапись.Записать()\n\tИтог = А +\n\t\tБ;\n\tЕсли А\n\t\tИ Б Тогда\n\tКонецЕсли;\nКонецПроцедуры"));
+        Check(semi.Count(p => p.Message.Contains("Пропущена «;»")) == 3 && semi.Where(p => p.Message.Contains("Пропущена")).Select(p => p.Line + 1).SequenceEqual(new[] { 4, 6, 8 }),
+            "пропущенная ; между операторами: " + string.Join("; ", semi.Select(p => $"{p.Line + 1}: {p.Message}")));
+        var ok2 = Diagnostics.Check(new ModuleModel(@"
+Функция А()
+	Результат = 1;
+#Если Сервер Тогда
+	Результат = 2;
+#КонецЕсли
+	Возврат Результат;
+КонецФункции
+
+&НаКлиенте
+Процедура Б(Задачи)
+	Документы = Новый Массив;
+	Документы.Добавить(Задачи);
+	Если Документы.Количество() = 0 Тогда Возврат КонецЕсли;
+КонецПроцедуры
+
+#Если Клиент Тогда
+Процедура В()
+КонецПроцедуры
+#Иначе
+Процедура В()
+КонецПроцедуры
+#КонецЕсли"));
+        Check(ok2.Count == 0, "#КонецЕсли, свои переменные с именами менеджеров, «Возврат КонецЕсли», версии метода в #Если — не ошибки: "
+              + string.Join("; ", ok2.Select(p => $"{p.Line + 1}: {p.Message}")));
+        Check(Diagnostics.Distance("заполнитьтовар", "заполнитьтовары", 2) == 1 && Diagnostics.Distance("абвг", "абгв", 2) == 1, "расстояние редактирования");
+        var none = Diagnostics.Check(new ModuleModel("Процедура А()\n\tНеизвестнаяФункцияПлатформы(1);\n\tРеквизитФормы = 1;\nКонецПроцедуры"));
+        Check(none.Count == 0, "незнакомые имена без похожих — не ошибка: " + string.Join("; ", none.Select(p => p.Message)));
+    }
+
+    private static void DirectiveChecks()
+    {
+        const string form = @"
+&НаКлиенте
+Процедура КлиентскаяПроцедура()
+	// КЛИЕНТ
+КонецПроцедуры
+
+&НаСервере
+Процедура СервернаяПроцедура()
+	// СЕРВЕР
+КонецПроцедуры
+
+&НаСервереБезКонтекста
+Процедура БезКонтекстаПроцедура()
+	// БЕЗКОНТЕКСТА
+КонецПроцедуры
+";
+        var e = new CompletionEngine();
+        e.SetModel(new ModuleModel(form));
+        string At(string mark) => form[..form.IndexOf("\t// " + mark, StringComparison.Ordinal)] + "\t";
+        NotExpect(e, At("КЛИЕНТ"), "Справоч", "Справочники");
+        NotExpect(e, At("КЛИЕНТ"), "Т = Новый ТаблицаЗн", "ТаблицаЗначений");
+        Expect(e, At("КЛИЕНТ"), "Серверн", "СервернаяПроцедура");                    // server call from the client is fine
+        Expect(e, At("СЕРВЕР"), "Справоч", "Справочники");
+        NotExpect(e, At("СЕРВЕР"), "Клиентск", "КлиентскаяПроцедура");
+        Expect(e, At("СЕРВЕР"), "БезКонт", "БезКонтекстаПроцедура");
+        NotExpect(e, At("БЕЗКОНТЕКСТА"), "Серверн", "СервернаяПроцедура");
+        NotExpect(e, At("БЕЗКОНТЕКСТА"), "Клиентск", "КлиентскаяПроцедура");
+        Expect(e, At("БЕЗКОНТЕКСТА"), "Т = Новый ТаблицаЗн", "ТаблицаЗначений");
     }
 
     private static void MetadataChecks()
@@ -333,6 +597,22 @@ internal static class SelfTest
             NotExpect(e2, Caret(vm), "В.Арт", "Артикул");
             e2.SetMetadata(new MetadataIndex(cfg));
             Expect(e2, Caret(vm), "В.Арт", "Артикул");
+
+            // query text against metadata
+            string qm = "Процедура Т()\n\tЗапрос = Новый Запрос;\n\tЗапрос.Текст = \"ВЫБРАТЬ\n\t|\tН.Артикул,\n\t|\tН.Артикл,\n\t|\tН.Наименование\n" +
+                        "\t|ИЗ\n\t|\tСправочник.Номенклатура КАК Н\n\t|;\n\t|ВЫБРАТЬ Д.Номер ИЗ Документ.ЗаказКлиента КАК Д\n" +
+                        "\t|ГДЕ Д.Ссылка В (ВЫБРАТЬ Т.Ссылка ИЗ Справочник.Номенклатурa КАК Т)\";\nКонецПроцедуры";
+            var qidx = new MetadataIndex(cfg);
+            var qp = Diagnostics.Check(new ModuleModel(qm), qidx).Where(x => x.Message.Contains("поля") || x.Message.Contains("нет в выгрузке")).ToList();
+            Check(qp.Count == 2 && qp[0].Line == 4 && qp[0].Col == 5 && qp[0].Message.Contains("«Артикл»") && qp[1].Message.Contains("Справочник.Номенклатурa"),
+                "запрос: неизвестное поле и таблица: " + string.Join("; ", qp.Select(x => $"{x.Line + 1}:{x.Col} {x.Message}")));
+            string qm2 = "Процедура Т()\n\tТ = \"ВЫБРАТЬ Номенклатура.Артикул ИЗ РегистрСведений.ЦеныНоменклатуры\";\nКонецПроцедуры";
+            var qp2 = Diagnostics.Check(new ModuleModel(qm2), qidx).Where(x => x.Message.Contains("выгрузке") || x.Message.Contains("поля")).ToList();
+            Check(qp2.Count == 0, "запрос: поле без псевдонима с именем класса — не таблица: " + string.Join("; ", qp2.Select(x => x.Message)));
+            var src = qidx.MethodSource(new[] { "ОбщегоНазначенияСервер" }, "ЗначениеРеквизитаОбъекта");
+            var src2 = qidx.MethodSource(new[] { "Справочники", "Номенклатура" }, "АртикулНоменклатуры");
+            Check(src is { } s1 && s1.code.StartsWith("// Возвращает значение реквизита") && s1.code.EndsWith("КонецФункции")
+                  && src2 is { } s2 && s2.code.Contains("Возврат ОбщегоНазначенияСервер"), "код метода общего модуля и модуля менеджера");
         }
         catch (Exception ex) { Check(false, "метаданные: исключение " + ex); }
         finally
