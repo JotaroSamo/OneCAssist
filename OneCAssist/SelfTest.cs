@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using OneCAssist.Completion;
 using OneCAssist.Metadata;
@@ -155,6 +156,11 @@ internal static class SelfTest
         Expect(e, b, "Есл", "Если…");
         Expect(e, b, "Попыт", "Попытка…");
         NotExpect(e, b, "Б = Есл", "Если…");                  // templates only at statement start
+        NotExpect(e, b, "И = 2 +\n\t\tЕсл", "Если…");          // continuation of an expression
+        NotExpect(e, b, "Ф(А,\n\t\tЕсл", "Если…");
+        Expect(e, b, "Если А Тогда\n\t\tЕсл", "Если…");
+        Expect(e, b, "// комментарий\n\n\tЕсл", "Если…");       // comments and empty lines are skipped
+        Expect(e, "&НаСервере\nПроцедура П()\n\t", "Есл", "Если…");
         var lines = Snippets.Lines(Snippets.All.First(x => x.Name == "Если…").Body);
         Check(lines.Count == 3 && lines[0].caret == 5 && lines[1].indent == 1 && lines[2].text == "КонецЕсли;", "разбор шаблона Если");
         Check(Snippets.All.All(x => x.Body.Split("$0").Length == 2), "у каждого шаблона ровно один $0");
@@ -165,6 +171,18 @@ internal static class SelfTest
         Expect(e, q, "ГДЕ Т.", "Количество");                   // fields already used after the alias
         Expect(e, q, "ГДЕ ЕстьN", "ЕСТЬNULL");
         Expect(e, q, "СГР", "СГРУППИРОВАТЬ ПО");
+        // multi-word keywords: the words already typed are not inserted again
+        var lj = Find(e, q, "ЛЕВОЕ СОЕ", "ЛЕВОЕ СОЕДИНЕНИЕ");
+        Check(lj?.Candidate.Insert == "СОЕДИНЕНИЕ", $"'ЛЕВОЕ СОЕ' вставляет только хвост: '{lj?.Candidate.Insert}'");
+        Check(Find(e, q, "ЛЕВ", "ЛЕВОЕ СОЕДИНЕНИЕ")?.Candidate.Insert == null, "'ЛЕВ' вставляет ключевое слово целиком");
+        Check(Find(e, q, "СГРУППИРОВАТЬ П", "СГРУППИРОВАТЬ ПО")?.Candidate.Insert == "ПО", "'СГРУППИРОВАТЬ П' вставляет ПО");
+        NotExpect(e, q, "ЛЕВОЕ СОЕ", "ПОЛНОЕ СОЕДИНЕНИЕ");
+        NotExpect(e, q, "СОЕ", "ЛЕВОЕ СОЕДИНЕНИЕ");               // the middle of a phrase is not a prefix
+        NotExpect(e, q, "// ГДЕ Т.", "Количество");                // the caret is in a query comment
+        var al = QueryCompletion.Aliases("ВЫБРАТЬ Т.Артикул КАК Арт, ВЫРАЗИТЬ(Т.Х КАК Справочник.Y) КАК Z ИЗ Справочник.Номенклатура КАК Т");
+        Check(al.Count == 1 && al.GetValueOrDefault("Т") == "Справочник.Номенклатура", "псевдонимы полей не считаются псевдонимами таблиц: " + string.Join(",", al.Keys));
+        al = QueryCompletion.Aliases("ВЫБРАТЬ 1 ПОМЕСТИТЬ ВТ2; ВЫБРАТЬ А.Поле КАК П, Б.Поле ИЗ ВТ1 КАК А, ВТ2 КАК Б");
+        Check(al.GetValueOrDefault("А") == "ВТ1" && al.GetValueOrDefault("Б") == "ВТ2" && !al.ContainsKey("П"), "временные таблицы через запятую: " + string.Join(",", al.Keys));
         NotExpect(e, b, "А = \"просто текст Сооб", "Сообщить");  // ordinary strings: nothing
         Check(QueryCompletion.Extract("А = \"просто текст") == null, "обычная строка — не запрос");
         Check(QueryCompletion.Extract("Т = \"ВЫБРАТЬ\n|\tПоле\n|ИЗ") != null, "многострочный запрос распознан");
@@ -232,6 +250,89 @@ internal static class SelfTest
             Expect(e, b, "Т = \"ВЫБРАТЬ * ИЗ Справочник.", "Номенклатура");
             Expect(e, b, "Т = \"ВЫБРАТЬ * ИЗ РегистрНакопления.ОстаткиТоваров.", "Остатки");
             Expect(e, b, "Т = \"ВЫБРАТЬ * ИЗ Документ.ЗаказКлиента.", "Товары");
+            Expect(e, b, "Т = \"ВЫБРАТЬ * ИЗ Документ.ЗаказКлиента КАК Документ ГДЕ Документ.Конт", "Контрагент"); // alias named like a class
+            NotExpect(e, b, "Т = \"ВЫБРАТЬ * ИЗ РегистрНакопления.ОстаткиТоваров КАК О ГДЕ О.Регистратор.", "Номенклатура");
+            var idx = e.Metadata!;
+            Check(idx.QueryFields("РегистрНакопления.ОстаткиТоваров.Регистратор").Count == 0, "поле без типа — не виртуальная таблица");
+            Check(idx.QueryFields("РегистрНакопления.ОстаткиТоваров.Остатки").Any(f => f.name == "Номенклатура"), "измерения виртуальной таблицы");
+            NotExpect(e, b, "Т = \"ВЫБРАТЬ\n\t|// ИЗ Справочник.Номенклатура КАК Т\n\t|ИЗ Документ.ЗаказКлиента КАК Д\n\t|ГДЕ Т.", "Артикул"); // commented source
+
+            // long query: the tail does not reach the opening quote
+            string fields = string.Join("\n", Enumerable.Range(1, 25).Select(i => $"\t|\tТ.Поле{i} КАК Поле{i},"));
+            string longQ = b + "Запрос.Текст = \"ВЫБРАТЬ\n" + fields + "\n\t|ИЗ\n\t|\tСправочник.Номенклатура КАК Т\n\t|ГДЕ Т.";
+            Check(longQ.Length - longQ.IndexOf('"') > EditorReader.TailLength, "длинный запрос длиннее хвоста");
+            Expect(e, longQ, "Арт", "Артикул");                                    // without the module text
+            string longModule = longQ + "\";\nКонецПроцедуры\n";
+            e.SetModel(new ModuleModel(longModule));
+            Expect(e, longQ, "Арт", "Артикул");                                    // with the module text
+            // alias declared below the caret (taken from the module text)
+            string selMod = "Процедура Тест()\n\tЗапрос.Текст = \"ВЫБРАТЬ\n\t|\tТ.\n\t|ИЗ\n\t|\tСправочник.Номенклатура КАК Т\";\nКонецПроцедуры\n";
+            e.SetModel(new ModuleModel(selMod));
+            Expect(e, selMod[..(selMod.IndexOf("Т.\n", StringComparison.Ordinal) + 2)], "Арт", "Артикул");
+            string longSel = "Процедура Тест()\n\tЗапрос.Текст = \"ВЫБРАТЬ\n" + fields + "\n\t|\tТ.\n\t|ИЗ\n\t|\tСправочник.Номенклатура КАК Т\";\nКонецПроцедуры\n";
+            e.SetModel(new ModuleModel(longSel));
+            Expect(e, longSel[..(longSel.IndexOf("Т.\n\t|ИЗ", StringComparison.Ordinal) + 2)], "Арт", "Артикул");
+            e.SetModel(new ModuleModel(Plain));
+
+            // register selections: dimensions and resources
+            Expect(e, b, "РегистрыСведений.ЦеныНоменклатуры.Выбрать().Це", "Цена");
+            Expect(e, b, "РегистрыНакопления.ОстаткиТоваров.Выбрать().Номен", "Номенклатура");
+
+            // types: facts that must not be invented
+            Check(TypeRegistry.TryGet("ПеречислениеСсылка.ВидыНоменклатуры", out var enumRef) && enumRef.Members.ContainsKey("Пустая")
+                  && !enumRef.Members.ContainsKey("Ссылка") && !enumRef.Members.ContainsKey("УникальныйИдентификатор"), "члены ссылки перечисления");
+            Check(TypeRegistry.TryGet("ДокументТабличнаяЧастьСтрока.ЗаказКлиента.Товары", out var row) && row.Members.ContainsKey("Цена")
+                  && !row.Members.ContainsKey("Ссылка"), "строка табличной части без Ссылка");
+            Check(TypeRegistry.TryGet("РегистрНакопленияМенеджер.ОстаткиТоваров", out var accMgr) && accMgr.Members["Остатки"].Params == "[Период], [Отбор], [Измерения], [Ресурсы]",
+                  "параметры Остатки()");
+
+            // record set module of a register: register fields are not global names
+            var stock = cfg.Find(MdKind.AccumulationRegister, "ОстаткиТоваров")!;
+            Check(!idx.Globals(new ModuleOwner(stock, null, "Object")).Any(g => g.name == "Номенклатура"), "модуль набора записей: измерения не глобальны");
+
+            // form data: no object-only properties; record manager without methods; a value table is a form collection
+            e.SetModel(fm);
+            NotExpect(e, fb, "Объект.ДополнительныеС", "ДополнительныеСвойства");
+            NotExpect(e, fb, "Объект.ОбменД", "ОбменДанными");
+            var prices = cfg.Find(MdKind.InformationRegister, "ЦеныНоменклатуры")!;
+            string pf = File.ReadAllText(prices.Forms.First().ModulePath!).Replace("\r\n", "\n") + "\n&НаКлиенте\nПроцедура Новая()\n\t// КАРЕТКА\nКонецПроцедуры\n";
+            var pm = new ModuleModel(pf);
+            e.SetModel(pm);
+            Check(pm.Owner?.Form?.Name == "ФормаЗаписи", $"форма записи регистра узнана: {pm.Owner?.Describe}");
+            string pb = Caret(pf);
+            Expect(e, pb, "Запись.Це", "Цена");
+            NotExpect(e, pb, "Запись.Запис", "Записать");
+            Expect(e, pb, "Таблица.НайтиПоИд", "НайтиПоИдентификатору");
+            e.SetModel(new ModuleModel(Plain));
+
+            // variants of the dump: subordinate register, ambiguous form module, empty dump
+            string formText = File.ReadAllText(nom.Forms[0].ModulePath!);
+            string copyDir = Path.Combine(dir, "Catalogs", "ЕдиницыИзмерения", "Forms", "ФормаЭлемента", "Ext", "Form");
+            Directory.CreateDirectory(copyDir);
+            File.WriteAllText(Path.Combine(copyDir, "Module.bsl"), formText);
+            string regXml = Path.Combine(dir, "InformationRegisters", "ЦеныНоменклатуры.xml");
+            File.WriteAllText(regXml, File.ReadAllText(regXml).Replace("<WriteMode>Independent</WriteMode>", "<WriteMode>RecorderSubordinate</WriteMode>"));
+            var cfg2 = ConfigMetadata.Load(dir)!;
+            cfg2.Prepare();
+            Check(cfg2.FindModuleOwner(formText) == null, "одинаковые модули двух форм — владелец не угадывается");
+            var idx2 = new MetadataIndex(cfg2);
+            var mgr2 = idx2.Type("РегистрСведенийМенеджер.ЦеныНоменклатуры");
+            var rec2 = idx2.Type("РегистрСведенийЗапись.ЦеныНоменклатуры");
+            Check(mgr2 != null && !mgr2.Members.ContainsKey("СоздатьМенеджерЗаписи") && rec2 != null && rec2.Members.ContainsKey("Регистратор"),
+                  "регистр сведений, подчинённый регистратору");
+            string emptyDir = Path.Combine(dir, "empty");
+            Directory.CreateDirectory(emptyDir);
+            File.Copy(Path.Combine(dir, "Configuration.xml"), Path.Combine(emptyDir, "Configuration.xml"));
+            Check(ConfigMetadata.Load(emptyDir) is { IsEmpty: true }, "пустая выгрузка распознаётся");
+
+            // metadata loaded after the module was indexed: types are inferred again
+            TypeRegistry.Dynamic = null;
+            var e2 = new CompletionEngine();
+            string vm = "Процедура Т()\n\tВ = Справочники.Номенклатура.НайтиПоКоду(\"1\");\n\t// КАРЕТКА\nКонецПроцедуры\n";
+            e2.SetModel(new ModuleModel(vm));
+            NotExpect(e2, Caret(vm), "В.Арт", "Артикул");
+            e2.SetMetadata(new MetadataIndex(cfg));
+            Expect(e2, Caret(vm), "В.Арт", "Артикул");
         }
         catch (Exception ex) { Check(false, "метаданные: исключение " + ex); }
         finally
@@ -252,6 +353,12 @@ internal static class SelfTest
         string before = Tail(module[..module.IndexOf("\t// КАРЕТКА", StringComparison.Ordinal)] + typed);
         var res = e.Query(before, CodeContext.Parse(before), before.Length < EditorReader.TailLength, false, 20);
         Report(res.Any(m => m.Candidate.Text == expected), $"{name}: '{typed}' -> {expected}", res);
+    }
+
+    private static Suggestion? Find(CompletionEngine e, string before, string typed, string text)
+    {
+        string b = Tail(before + typed);
+        return e.Query(b, CodeContext.Parse(b), false, false, 40).FirstOrDefault(m => m.Candidate.Text == text);
     }
 
     private static Suggestion? First(CompletionEngine e, string before, string typed)

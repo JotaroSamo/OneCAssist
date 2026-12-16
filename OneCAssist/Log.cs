@@ -26,7 +26,11 @@ internal static class Log
     public static void Write(string s)
     {
         string line = $"{DateTime.Now:HH:mm:ss.fff} {s}";
-        if (_file == null) { Console.WriteLine(line); return; }
+        if (_file == null)
+        {
+            try { Console.WriteLine(line); } catch { } // console may be detached (double-click start)
+            return;
+        }
         lock (Gate)
         {
             try { File.AppendAllText(_file, $"{DateTime.Now:yyyy-MM-dd} {line}{Environment.NewLine}"); } catch { }

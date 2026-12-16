@@ -61,6 +61,7 @@ internal sealed class MdObject
     public List<MdMethod> ExportMethods = new();            // export methods of manager module / common module
     public bool Server, Client, ServerCall, Global;         // common module flags
     public string Periodicity = "";                         // information register periodicity
+    public bool RecorderSubordinate;                        // information register: WriteMode = RecorderSubordinate
     public string RegisterType = "";                        // accumulation register: Balance / Turnovers
     public override string ToString() => $"{Kind}.{Name}";
 }

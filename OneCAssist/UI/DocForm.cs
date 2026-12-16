@@ -12,7 +12,8 @@ namespace OneCAssist.UI;
 /// </summary>
 internal sealed class DocForm : NoActivateForm
 {
-    private const int Pad = 12, MaxHeight = 560;
+    private int Pad => S(12);
+    private int MaxHeight => S(560);
     private const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
     private DocInfo? _doc;
 

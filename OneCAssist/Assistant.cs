@@ -22,7 +22,7 @@ internal sealed class Assistant : ApplicationContext
     private sealed record RefreshResult(int Seq, bool Open, Rectangle Caret, List<Suggestion> Items,
         string Prefix, int CharWidth, SignatureInfo? Signature);
 
-    private sealed record AcceptJob(string Insert, string Text, bool ReplaceWord, string ShownPrefix, Snippets.Snippet? Snippet);
+    private sealed record AcceptJob(string Insert, string Text, bool ReplaceWord, string ShownPrefix, Snippets.Snippet? Snippet, ushort ReplayVk);
 
     private readonly KeyboardHook _hook;
     private readonly MouseHook? _mouse;
@@ -52,6 +52,12 @@ internal sealed class Assistant : ApplicationContext
     private bool _dirty;                    // text may have changed since the last indexing (worker)
     private string? _pendingMetadata;       // folder to load metadata from ("" = unload), guarded by _lock
     private string _mdStatus = "не загружены";  // UI thread
+    private MetadataIndex? _loadedMetadata;  // finished background load waiting for the worker (guarded by _lock)
+    private bool _metadataReady;             // _loadedMetadata (possibly null = unload) must be applied
+    private int _metadataGen;                // newer load request wins
+    // template expansion: keys typed meanwhile are held and replayed afterwards (guarded by _typeAhead)
+    private volatile bool _expanding;
+    private readonly List<(Keys vk, bool shift)> _typeAhead = new();
 
     public Assistant()
     {
@@ -60,7 +66,7 @@ internal sealed class Assistant : ApplicationContext
         _ = _doc.Handle;
         _ = _sig.Handle;
         _popup.ItemClicked += Accept;
-        _popup.SelectionChanged += UpdateDoc;
+        _popup.SelectionChanged += () => _popup.BeginInvoke(UpdateDoc); // keep text measuring out of the hook callback
         ApplyStyle();
 
         _hook = new KeyboardHook { KeyDown = OnKeyDown };
@@ -103,13 +109,23 @@ internal sealed class Assistant : ApplicationContext
         }
         menu.Items.Add(themes);
 
-        var sizes = new ToolStripMenuItem("Размер шрифта");
-        foreach (var sz in new[] { 9f, 10f, 11f, 12f, 14f, 16f })
+        var sizes = new ToolStripMenuItem("Размер шрифта и окон");
+        foreach (var sz in new[] { 6f, 7f, 8f, 9f, 10f, 11f, 12f, 14f, 16f })
         {
             var s = sz;
-            sizes.DropDownItems.Add(new ToolStripMenuItem(s.ToString(), null, (_, _) => { _settings.FontSize = s; Changed(); }) { Checked = Math.Abs(_settings.FontSize - s) < 0.1 });
+            string label = s + (s == 10f ? " (по умолчанию)" : s <= 7f ? " (очень мелко)" : "");
+            sizes.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => { _settings.FontSize = s; Changed(); }) { Checked = Math.Abs(_settings.FontSize - s) < 0.1 });
         }
         menu.Items.Add(sizes);
+
+        var rows = new ToolStripMenuItem("Строк в списке");
+        foreach (var n in new[] { 5, 7, 10, 12, 15, 20 })
+        {
+            int r = n;
+            rows.DropDownItems.Add(new ToolStripMenuItem(r.ToString(), null, (_, _) => { _settings.ListRows = r; Changed(); }) { Checked = _settings.ListRows == r });
+        }
+        menu.Items.Add(rows);
+        menu.Items.Add(Toggle("Подсказка клавиш под списком", () => _settings.ShowFooter, v => _settings.ShowFooter = v));
         menu.Items.Add(Toggle("Показывать описание (Ctrl+Q)", () => _settings.ShowDocs, v => _settings.ShowDocs = v));
         menu.Items.Add(Toggle("Подсказка параметров при вводе «(»", () => _settings.ShowSignature, v => _settings.ShowSignature = v));
         menu.Items.Add(Toggle("Enter тоже вставляет", () => _settings.AcceptOnEnter, v => _settings.AcceptOnEnter = v));
@@ -197,6 +213,8 @@ internal sealed class Assistant : ApplicationContext
         var theme = Theme.ByName(_settings.Theme);
         var old = _fonts;
         _fonts = new UiFonts(_settings.FontSize);
+        _popup.Rows = _settings.ListRows;
+        _popup.ShowFooter = _settings.ShowFooter;
         _popup.ApplyStyle(theme, _fonts);
         _popup.AcceptOnEnter = _settings.AcceptOnEnter;
         _engine.UseSnippets = _settings.Snippets;
@@ -234,9 +252,25 @@ internal sealed class Assistant : ApplicationContext
         bool shift = Native.IsDown(Native.VK_SHIFT);
         bool plain = !ctrl && !alt && !win && !shift;
 
+        if (_expanding)
+        {
+            // a template is being typed line by line: hold the user's keys, replay them afterwards
+            if (IsModifier(vk)) return false;
+            lock (_typeAhead)
+            {
+                if (_expanding)
+                {
+                    if (!ctrl && !alt && !win) _typeAhead.Add((vk, shift));
+                    return true;
+                }
+            }
+        }
+
         if (_popup.Visible && ctrl && !alt && !shift && vk == Keys.Q)
         {
-            _settings.ShowDocs = !_settings.ShowDocs; _settings.Save(); UpdateDoc(); return true;
+            _settings.ShowDocs = !_settings.ShowDocs;
+            _popup.BeginInvoke(() => { _settings.Save(); UpdateDoc(); }); // no I/O inside the hook callback
+            return true;
         }
         // list navigation only for unmodified keys: Alt+Tab, Ctrl+Tab, Shift+Up etc. must reach Windows / 1C
         if (_popup.Visible && plain)
@@ -249,10 +283,11 @@ internal sealed class Assistant : ApplicationContext
                 case Keys.PageDown: _popup.MoveSelection(8); return true;
                 case Keys.Escape: HidePopup(); return true;
                 case Keys.Tab:                                  // Tab replaces the rest of the word (Rider)
-                    if (_popup.Selected is { } t) { Accept(t, replaceWord: true); return true; }
+                    if (_popup.Selected is { } t) { Accept(t, replaceWord: true, replayVk: 0x09); return true; }
                     break;
-                case Keys.Return when _settings.AcceptOnEnter:  // Enter inserts
-                    if (_popup.Selected is { } e) { Accept(e, replaceWord: false); return true; }
+                case Keys.Return when _settings.AcceptOnEnter:  // Enter inserts; templates only by Tab
+                    if (_popup.Selected is { Candidate.Snippet: not null }) { HidePopup(); return false; }
+                    if (_popup.Selected is { } e) { Accept(e, replaceWord: false, replayVk: 0x0D); return true; }
                     break;
             }
         }
@@ -312,14 +347,17 @@ internal sealed class Assistant : ApplicationContext
         _doc.ShowFor(_popup.Selected?.Doc, _popup.Bounds);
     }
 
-    private void Accept(Suggestion m) => Accept(m, replaceWord: true);
+    private void Accept(Suggestion m) => Accept(m, replaceWord: true, replayVk: 0);
 
-    private void Accept(Suggestion m, bool replaceWord)
+    private void Accept(Suggestion m, bool replaceWord, ushort replayVk)
     {
         string shown = _shownPrefix;
         HidePopup(); // also cancels pending refresh flags
-        string insert = _settings.InsertParens ? m.Candidate.Insert ?? m.Candidate.Text : m.Candidate.Text;
-        lock (_lock) { _pendingAccept = new AcceptJob(insert, m.Candidate.Text, replaceWord, shown, m.Candidate.Snippet); }
+        // Insert may differ from Text: "Метод(" / "Справочник." / the missing tail of a multi-word keyword
+        string insert = m.Candidate.Insert ?? m.Candidate.Text;
+        if (!_settings.InsertParens && insert.Length > m.Candidate.Text.Length && insert.StartsWith(m.Candidate.Text) && insert[m.Candidate.Text.Length] == '(')
+            insert = m.Candidate.Text;
+        lock (_lock) { _pendingAccept = new AcceptJob(insert, m.Candidate.Text, replaceWord, shown, m.Candidate.Snippet, replayVk); }
         _signal.Set();
     }
 
@@ -360,8 +398,14 @@ internal sealed class Assistant : ApplicationContext
             if (_stopping) break;
 
             string? mdPath;
-            lock (_lock) { mdPath = _pendingMetadata; _pendingMetadata = null; }
-            if (mdPath != null) DoLoadMetadata(mdPath);
+            bool mdReady; MetadataIndex? md;
+            lock (_lock)
+            {
+                mdPath = _pendingMetadata; _pendingMetadata = null;
+                mdReady = _metadataReady; md = _loadedMetadata; _metadataReady = false; _loadedMetadata = null;
+            }
+            if (mdPath != null) StartMetadataLoad(mdPath);
+            if (mdReady) _engine.SetMetadata(md); // cheap: the heavy part ran on a background thread
 
             if (!signaled) { IdleReindex(); continue; }
 
@@ -403,6 +447,8 @@ internal sealed class Assistant : ApplicationContext
         bool idle = Environment.TickCount64 - Volatile.Read(ref _lastKeyTicks) > 700;
         if (model == null || stale && (model.LineCount < 3000 || idle) || (DateTime.UtcNow - _indexedAt).TotalSeconds > 15)
             Reindex(snap.Pattern);
+        else if (model.LocateCaretLine(ModuleModel.Normalize(snap.Before), snap.Before.Length < EditorReader.TailLength) == null)
+            Reindex(snap.Pattern); // text before the caret is not in the model: another module or new lines -> stale
         long tIndex = sw.ElapsedMilliseconds;
 
         var ctx = CodeContext.Parse(snap.Before);
@@ -418,6 +464,7 @@ internal sealed class Assistant : ApplicationContext
     {
         string text = EditorReader.FullText(pattern);
         var cur = _engine.Model;
+        if (text.Length == 0 && cur != null && cur.Text.Length > 0) return; // UIA hiccup: keep the old model
         if (cur == null || !string.Equals(cur.Text, ModuleModel.Normalize(text), StringComparison.Ordinal))
             _engine.SetModel(new ModuleModel(text, cur?.LastCaret ?? 0));
         _indexedAt = DateTime.UtcNow;
@@ -438,25 +485,48 @@ internal sealed class Assistant : ApplicationContext
         catch (Exception ex) { Log.Debug("idle reindex: " + ex.Message); }
     }
 
-    private void DoLoadMetadata(string path)
+    /// <summary>
+    /// Parses the dump on a background thread (seconds on big configurations) so completion keeps working;
+    /// the finished index is handed to the worker, which only swaps it in.
+    /// </summary>
+    private void StartMetadataLoad(string path)
     {
-        if (path.Length == 0) { _engine.SetMetadata(null); return; }
-        try
+        int gen = Interlocked.Increment(ref _metadataGen);
+        void Deliver(MetadataIndex? idx)
         {
-            var sw = Stopwatch.StartNew();
-            var cfg = ConfigMetadata.Load(path);
-            if (cfg == null) { PostUi(() => MetadataLoaded("не найден Configuration.xml", false)); return; }
-            var idx = new MetadataIndex(cfg);
-            _engine.SetMetadata(idx);
-            string status = $"{(cfg.Name.Length > 0 ? cfg.Name : "конфигурация")}: {idx.ObjectCount} объектов";
-            Log.Write($"метаданные загружены за {sw.ElapsedMilliseconds} мс — {status}");
-            PostUi(() => MetadataLoaded(status, true));
+            lock (_lock)
+            {
+                if (gen != _metadataGen) return; // a newer request superseded this one
+                _loadedMetadata = idx; _metadataReady = true;
+            }
+            _signal.Set();
         }
-        catch (Exception ex)
+        if (path.Length == 0) { Deliver(null); return; }
+        new Thread(() =>
         {
-            Log.Write("metadata: " + ex);
-            PostUi(() => MetadataLoaded("ошибка загрузки", false));
-        }
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                var cfg = ConfigMetadata.Load(path);
+                if (cfg == null) { PostUi(() => MetadataLoaded("не найден Configuration.xml", false)); return; }
+                var idx = new MetadataIndex(cfg);
+                if (idx.ObjectCount == 0)
+                {
+                    PostUi(() => MetadataLoaded("в выгрузке нет объектов — нужна иерархическая выгрузка в файлы", false));
+                    return;
+                }
+                cfg.Prepare(); // module index for recognizing the open module
+                Deliver(idx);
+                string status = $"{(cfg.Name.Length > 0 ? cfg.Name : "конфигурация")}: {idx.ObjectCount} объектов";
+                Log.Write($"метаданные загружены за {sw.ElapsedMilliseconds} мс — {status}");
+                PostUi(() => MetadataLoaded(status, true));
+            }
+            catch (Exception ex)
+            {
+                Log.Write("metadata: " + ex);
+                PostUi(() => MetadataLoaded("ошибка загрузки", false));
+            }
+        }) { IsBackground = true, Name = "metadata-load", Priority = ThreadPriority.BelowNormal }.Start();
     }
 
     private void PostUi(Action a)
@@ -470,6 +540,12 @@ internal sealed class Assistant : ApplicationContext
         catch (InvalidOperationException) { /* shutting down */ }
     }
 
+    /// <summary>The accept key was swallowed but nothing was inserted: give the key back (Enter must still break the line).</summary>
+    private static void Replay(AcceptJob job)
+    {
+        if (job.ReplayVk != 0 && EditorReader.IsConfiguratorForeground(out _)) TextInserter.Press(job.ReplayVk);
+    }
+
     private void DoAccept(AcceptJob job)
     {
         // Re-read the prefix instead of trusting the one shown: the user may have typed more since, or 1C may
@@ -480,13 +556,14 @@ internal sealed class Assistant : ApplicationContext
         {
             Thread.Sleep(30);
             snap = EditorReader.Read();
-            if (snap == null) return;
+            if (snap == null) { Replay(job); return; }
             ctx = CodeContext.Parse(snap.Before);
             if (ctx.Prefix.StartsWith(job.ShownPrefix, StringComparison.OrdinalIgnoreCase)) break;
             if (attempt == 2)
             {
                 // caret moved (click, other window): inserting now would corrupt the text
                 Log.Write($"вставка отменена: ожидался префикс '{job.ShownPrefix}', в редакторе '{ctx.Prefix}'");
+                Replay(job);
                 return;
             }
         }
@@ -495,7 +572,9 @@ internal sealed class Assistant : ApplicationContext
             while (tail < snap!.After.Length && CodeContext.IsIdentChar(snap.After[tail])) tail++;
         if (job.Snippet != null)
         {
-            ExpandSnippet(job.Snippet, snap!, ctx.Prefix.Length, tail);
+            _expanding = true;
+            try { ExpandSnippet(job.Snippet, snap!, ctx.Prefix.Length, tail); }
+            finally { FinishExpansion(); }
             _engine.Usage.Record(job.Text);
             _indexedAt = DateTime.MinValue;
             return;
@@ -537,23 +616,59 @@ internal sealed class Assistant : ApplicationContext
         string baseIndent = new string(lineBefore.TakeWhile(c => c is ' ' or '\t').ToArray());
 
         int caretLine = -1, fromEnd = 0;
+        int pid = snap.ProcessId;
+        if (!ReadyToType(pid)) return;
         TextInserter.Replace(prefixLen, tail, lines[0].text);
         if (lines[0].caret >= 0) { caretLine = 0; fromEnd = lines[0].text.Length - lines[0].caret; }
         for (int i = 1; i < lines.Count; i++)
         {
+            string prev = EditorReader.Read()?.Before ?? "";
+            if (!ReadyToType(pid)) { Log.Write($"шаблон '{sn.Name}' прерван: окно сменилось или зажат модификатор"); return; }
             TextInserter.Replace(0, 0, "\n");
-            Thread.Sleep(35);
-            var s = EditorReader.Read();
-            string cur = s == null ? "" : s.Before[(s.Before.LastIndexOf('\n') + 1)..];
-            int del = cur.Length <= 40 && cur.All(c => c is ' ' or '\t' or '|') ? cur.Length : 0;
+            // wait until 1C has processed Enter (a UIA read can overtake queued input), else indents double up
+            EditorSnapshot? s = null;
+            for (int k = 0; k < 10; k++)
+            {
+                Thread.Sleep(20);
+                s = EditorReader.Read();
+                if (s == null) break;
+                string tailLine = s.Before[(s.Before.LastIndexOf('\n') + 1)..];
+                if (s.Before != prev && tailLine.All(c => c is ' ' or '\t' or '|')) break;
+            }
+            if (s == null) { Log.Write($"шаблон '{sn.Name}' прерван: редактор недоступен"); return; }
+            string cur = s.Before[(s.Before.LastIndexOf('\n') + 1)..];
+            int del = cur.Length <= 200 && cur.All(c => c is ' ' or '\t' or '|') ? cur.Length : 0;
             var (indent, text, caret) = lines[i];
             TextInserter.Replace(del, 0, baseIndent + new string('\t', indent) + text);
             if (caret >= 0) { caretLine = i; fromEnd = text.Length - caret; }
         }
         int up = caretLine >= 0 ? lines.Count - 1 - caretLine : 0;
+        if (!ReadyToType(pid)) return; // Shift/Ctrl + arrows would select or jump instead of moving the caret
         if (up > 0) TextInserter.Navigate((TextInserter.VK_UP, up), (TextInserter.VK_END, 1), (TextInserter.VK_LEFT, fromEnd));
         else if (fromEnd > 0) TextInserter.Navigate((TextInserter.VK_LEFT, fromEnd));
         Log.Debug($"шаблон '{sn.Name}': {lines.Count} строк");
+    }
+
+    /// <summary>Same Configurator still in front and no modifier held (waits up to ~0.5 s for modifiers to be released).</summary>
+    private static bool ReadyToType(int pid)
+    {
+        for (int i = 0; i < 25; i++)
+        {
+            if (!EditorReader.IsConfiguratorForeground(out uint fg) || fg != (uint)pid) return false;
+            bool mods = Native.IsDown(Native.VK_SHIFT) || Native.IsDown(Native.VK_CONTROL) || Native.IsDown(Native.VK_MENU)
+                        || Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
+            if (!mods) return true;
+            Thread.Sleep(20);
+        }
+        return false;
+    }
+
+    /// <summary>Ends template mode and replays the keys the user typed meanwhile, in order.</summary>
+    private void FinishExpansion()
+    {
+        List<(Keys vk, bool shift)> keys;
+        lock (_typeAhead) { _expanding = false; keys = new List<(Keys, bool)>(_typeAhead); _typeAhead.Clear(); }
+        if (keys.Count > 0 && EditorReader.IsConfiguratorForeground(out _)) TextInserter.ReplayKeys(keys);
     }
 
     protected override void ExitThreadCore()

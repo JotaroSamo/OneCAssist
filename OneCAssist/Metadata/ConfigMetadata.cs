@@ -12,7 +12,7 @@ namespace OneCAssist.Metadata;
 /// <summary>
 /// Configuration metadata loaded from a hierarchical XML dump ("Конфигурация → Выгрузить конфигурацию в файлы").
 /// XML is matched by LocalName only, so any format version 2.x works. Missing folders and broken files are skipped.
-/// Immutable after <see cref="Load"/>; <see cref="FindModuleOwner"/> is thread-safe.
+/// Immutable after <see cref="Load"/>; <see cref="Prepare"/> and <see cref="FindModuleOwner(string)"/> are thread-safe.
 /// </summary>
 internal sealed class ConfigMetadata
 {
@@ -22,6 +22,7 @@ internal sealed class ConfigMetadata
     private readonly Dictionary<string, List<string>> _definedTypes = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _ownerLock = new();
     private List<ModuleEntry>? _modules;
+    private Dictionary<string, List<ModuleEntry>>? _byName; // method name -> modules that define it
 
     private sealed class ModuleEntry
     {
@@ -53,6 +54,9 @@ internal sealed class ConfigMetadata
         Objects.TryGetValue(kind, out var d) && d.TryGetValue(name, out var o) ? o : null;
 
     public IEnumerable<MdObject> All => Objects.Values.SelectMany(d => d.Values);
+
+    /// <summary>True when the dump was read but contained no objects (wrong folder, unsupported format).</summary>
+    public bool IsEmpty => !All.Any();
 
     // ------------------------------------------------------------------ loading
 
@@ -188,6 +192,7 @@ internal sealed class ConfigMetadata
                 break;
             case MdKind.InformationRegister:
                 o.Periodicity = Text(El(props, "InformationRegisterPeriodicity"));
+                o.RecorderSubordinate = Text(El(props, "WriteMode")).Equals("RecorderSubordinate", StringComparison.OrdinalIgnoreCase);
                 break;
             case MdKind.AccumulationRegister:
                 o.RegisterType = Text(El(props, "RegisterType"));
@@ -356,6 +361,7 @@ internal sealed class ConfigMetadata
         ["ChartOfCharacteristicTypesObject"] = "ПланВидовХарактеристикОбъект", ["ChartOfAccountsObject"] = "ПланСчетовОбъект",
         ["ExchangePlanObject"] = "ПланОбменаОбъект", ["BusinessProcessObject"] = "БизнесПроцессОбъект",
         ["TaskObject"] = "ЗадачаОбъект",
+        ["Characteristic"] = "Характеристика",
         ["InformationRegisterRecordManager"] = "РегистрСведенийМенеджерЗаписи",
         ["InformationRegisterRecordSet"] = "РегистрСведенийНаборЗаписей",
         ["AccumulationRegisterRecordSet"] = "РегистрНакопленияНаборЗаписей",
@@ -379,40 +385,70 @@ internal sealed class ConfigMetadata
     // ------------------------------------------------------------------ module owner
 
     /// <summary>
-    /// Finds which dump module the given editor text belongs to, by Jaccard similarity of procedure/function name sets
-    /// (≥ 0.6 and at least one common name); ties are resolved by the closest text length.
+    /// Builds the module index used by <see cref="FindModuleOwner(string)"/> (reads every .bsl of the dump).
+    /// Call it from a background thread right after <see cref="Load"/>; otherwise the first lookup builds it.
+    /// </summary>
+    public void Prepare()
+    {
+        try { EnsureModules(); }
+        catch (Exception ex) { Log.Debug("Метаданные: индекс модулей не построен: " + ex.Message); }
+    }
+
+    /// <summary>
+    /// Finds which dump module the given editor text belongs to, by Jaccard similarity of procedure/function name sets.
+    /// See <see cref="FindModuleOwner(HashSet{string}, int)"/>.
     /// </summary>
     public (MdObject? obj, MdForm? form, string moduleKind)? FindModuleOwner(string moduleText)
     {
         if (string.IsNullOrEmpty(moduleText)) return null;
-        var names = BslScanner.MethodNames(moduleText);
-        if (names.Count == 0) return null;
-        var modules = EnsureModules();
-
-        ModuleEntry? best = null;
-        double bestScore = 0;
-        int bestLenDiff = int.MaxValue;
-        foreach (var m in modules)
-        {
-            int common = 0;
-            foreach (var n in names) if (m.Names.Contains(n)) common++;
-            if (common == 0) continue;
-            double j = (double)common / (names.Count + m.Names.Count - common);
-            if (j < 0.6) continue;
-            int lenDiff = Math.Abs(m.Length - moduleText.Length);
-            if (j > bestScore + 1e-9 || (Math.Abs(j - bestScore) <= 1e-9 && lenDiff < bestLenDiff))
-            {
-                best = m; bestScore = j; bestLenDiff = lenDiff;
-            }
-        }
-        return best == null ? null : (best.Obj, best.Form, best.Kind);
+        return FindModuleOwner(BslScanner.MethodNames(moduleText), moduleText.Length);
     }
 
-    private List<ModuleEntry> EnsureModules()
+    /// <summary>
+    /// Owner by method names: Jaccard ≥ 0.6 with at least two common names (one is enough only for a single-method
+    /// module whose method name is unique in the dump). Ties are resolved by the closest text length, but if another
+    /// module scores the same or almost the same, the owner is ambiguous and null is returned.
+    /// </summary>
+    public (MdObject? obj, MdForm? form, string moduleKind)? FindModuleOwner(HashSet<string> names, int textLength)
+    {
+        if (names.Count == 0) return null;
+        var byName = EnsureModules().byName;
+
+        var common = new Dictionary<ModuleEntry, int>();
+        foreach (var n in names)
+            if (byName.TryGetValue(n, out var list))
+                foreach (var m in list) common[m] = common.TryGetValue(m, out int c) ? c + 1 : 1;
+
+        string? single = names.Count == 1 ? names.First() : null;
+        bool uniqueSingle = single != null && byName.TryGetValue(single, out var sl) && sl.Count == 1;
+
+        const double Near = 0.05;
+        ModuleEntry? best = null;
+        double bestScore = 0, secondScore = 0;
+        int bestLenDiff = int.MaxValue;
+        foreach (var (m, c) in common)
+        {
+            if (c < 2 && !(uniqueSingle && m.Names.Count == 1)) continue;
+            double j = (double)c / (names.Count + m.Names.Count - c);
+            if (j < 0.6) continue;
+            int lenDiff = Math.Abs(m.Length - textLength);
+            if (best == null || j > bestScore + 1e-9 || (Math.Abs(j - bestScore) <= 1e-9 && lenDiff < bestLenDiff))
+            {
+                if (best != null) secondScore = Math.Max(secondScore, bestScore);
+                best = m; bestScore = j; bestLenDiff = lenDiff;
+            }
+            else secondScore = Math.Max(secondScore, j);
+        }
+        if (best == null) return null;
+        if (secondScore > 0 && secondScore >= bestScore - Near) return null; // another module fits as well: do not guess
+        return (best.Obj, best.Form, best.Kind);
+    }
+
+    private (List<ModuleEntry> modules, Dictionary<string, List<ModuleEntry>> byName) EnsureModules()
     {
         lock (_ownerLock)
         {
-            if (_modules != null) return _modules;
+            if (_modules != null && _byName != null) return (_modules, _byName);
             var sw = Stopwatch.StartNew();
             var sources = new List<(MdObject obj, MdForm? form, string kind, string path)>();
             foreach (var o in All)
@@ -435,9 +471,18 @@ internal sealed class ConfigMetadata
                 }
                 catch (Exception ex) { Log.Debug($"Метаданные: не прочитан модуль {s.path}: {ex.Message}"); }
             });
-            _modules = bag.ToList();
-            Log.Debug($"Метаданные: индекс модулей {_modules.Count} за {sw.ElapsedMilliseconds} мс");
-            return _modules;
+            var modules = bag.ToList();
+            var byName = new Dictionary<string, List<ModuleEntry>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var m in modules)
+                foreach (var n in m.Names)
+                {
+                    if (!byName.TryGetValue(n, out var list)) byName[n] = list = new List<ModuleEntry>();
+                    list.Add(m);
+                }
+            _byName = byName;
+            _modules = modules;
+            Log.Debug($"Метаданные: индекс модулей {modules.Count} за {sw.ElapsedMilliseconds} мс");
+            return (modules, byName);
         }
     }
 

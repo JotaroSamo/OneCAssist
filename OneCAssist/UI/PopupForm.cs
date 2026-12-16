@@ -13,7 +13,10 @@ namespace OneCAssist.UI;
 /// </summary>
 internal sealed class PopupForm : NoActivateForm
 {
-    private const int MaxVisible = 10, Pad = 4;
+    private int Pad => S(4);
+    private int MaxVisible => Math.Clamp(Rows, 3, 30);
+    public int Rows = 10;            // visible rows (setting)
+    public bool ShowFooter = true;   // key hints + position line (setting)
     private const TextFormatFlags One = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter;
     private List<Suggestion> _items = new();
     private int _selected, _top, _stickyWidth;
@@ -32,9 +35,9 @@ internal sealed class PopupForm : NoActivateForm
     {
         base.ApplyStyle(theme, fonts);
         int codeH = TextRenderer.MeasureText("Ay", fonts.Code, Size.Empty, TextFormatFlags.NoPadding).Height;
-        _rowH = codeH + 8;
+        _rowH = codeH + S(8);
         _iconSize = codeH + 2;
-        _footerH = TextRenderer.MeasureText("Ay", fonts.UiSmall, Size.Empty, TextFormatFlags.NoPadding).Height + 9;
+        _footerH = ShowFooter ? TextRenderer.MeasureText("Ay", fonts.UiSmall, Size.Empty, TextFormatFlags.NoPadding).Height + S(9) : 0;
     }
 
     public Suggestion? Selected => _items.Count > 0 ? _items[_selected] : null;
@@ -73,14 +76,14 @@ internal sealed class PopupForm : NoActivateForm
         if (_selected >= _top + MaxVisible) _top = _selected - MaxVisible + 1;
 
         var f = Fonts!;
-        int textW = 120, detailW = 0;
+        int textW = S(120), detailW = 0;
         foreach (var m in items)
         {
             textW = Math.Max(textW, TextRenderer.MeasureText(m.Candidate.Text, f.CodeBold, new Size(9999, 99), One).Width);
             detailW = Math.Max(detailW, TextRenderer.MeasureText(m.Candidate.Detail, f.UiSmall, new Size(9999, 99), One).Width);
         }
-        int width = TextX + textW + 28 + Math.Min(detailW, 240) + Pad + 10;
-        width = Math.Clamp(Math.Max(width, _stickyWidth), 300, 820);
+        int width = TextX + textW + S(28) + Math.Min(detailW, S(240)) + Pad + S(10);
+        width = Math.Clamp(Math.Max(width, _stickyWidth), S(ShowFooter ? 300 : 200), S(820));
         _stickyWidth = width; // don't shrink while typing: the list must not jump
         int rows = Math.Min(items.Count, MaxVisible);
         Size = new Size(width, Pad + rows * _rowH + Pad + _footerH);
@@ -180,6 +183,7 @@ internal sealed class PopupForm : NoActivateForm
         }
 
         // footer: key hints + position
+        if (!ShowFooter) return;
         int fy = size.Height - _footerH;
         using (var pen = new Pen(Blend(t.Border, t.Back, 0.6))) g.DrawLine(pen, 0, fy, size.Width, fy);
         string hints = (AcceptOnEnter ? "Tab/Enter — вставить" : "Tab — вставить") + "  ·  Ctrl+Q — описание";

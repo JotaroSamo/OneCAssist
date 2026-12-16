@@ -9,7 +9,7 @@ namespace OneCAssist.UI;
 /// <summary>Parameter info above the current line while typing call arguments (Rider's Ctrl+P).</summary>
 internal sealed class SignatureForm : NoActivateForm
 {
-    private const int Pad = 9;
+    private int Pad => S(9);
     private const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
     private SignatureInfo? _sig;
 
@@ -37,7 +37,7 @@ internal sealed class SignatureForm : NoActivateForm
     {
         // find the natural width of the signature line, capped
         int natural = RichTextWidth() + 2 * Pad + 4;
-        int w = Math.Clamp(natural, 220, MaxWidth);
+        int w = Math.Clamp(natural, S(220), MaxWidth);
         int h = LayoutContent(null, w);
         return new Size(w, h);
     }

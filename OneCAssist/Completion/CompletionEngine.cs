@@ -21,6 +21,7 @@ internal sealed class Candidate
     public readonly CandidateKind Kind;
     public string Detail = "";        // right column: "→ Число", ": Структура", "цикл"...
     public string? Insert;            // text to insert instead of Text (e.g. with "(")
+    public int MatchFrom;             // > 0: the prefix was already matched at this index of Text (tail of a multi-word phrase)
     public int Bonus;
     public int Count;
     public Func<DocInfo>? Doc;
@@ -83,7 +84,8 @@ internal sealed class CompletionEngine
     {
         _md = md;
         TypeRegistry.Dynamic = md == null ? null : md.Type;
-        if (_model != null) SetModel(_model);
+        // a fresh model: types inferred with the previous metadata are cached inside the old one
+        if (_model != null) SetModel(new ModuleModel(_model.Text, _model.LastCaret));
     }
 
     public CompletionEngine(string? extraWordsFile = null, string? usageFile = null)
@@ -306,11 +308,11 @@ internal sealed class CompletionEngine
         if (ctx.InStringOrComment)
         {
             // query text: its own language, tables and fields
-            string? qtext = QueryCompletion.Extract(norm);
-            if (qtext == null) return result;
-            var qctx = CodeContext.Parse(qtext);
+            var q = QueryCompletion.Extract(norm, _model, atDocumentStart);
+            if (q == null) return result;
+            var qctx = CodeContext.Parse(q.Before);
             if (qctx.Prefix.Length == 0 && !forced && !qctx.AfterDot && qctx.Sigil != '&') return result;
-            pool = QueryCompletion.Pool(qtext, _model, _md);
+            pool = QueryCompletion.Pool(q.Before, q.Full, _model, _md);
             ctx = qctx;
         }
         else if (ctx.Prefix.Length == 0 && !forced && !ctx.AfterDot) return result;
@@ -338,12 +340,42 @@ internal sealed class CompletionEngine
         return pool;
     }
 
-    /// <summary>Only whitespace between the line start and the typed prefix: a template may start here.</summary>
+    private static readonly System.Text.RegularExpressions.Regex StatementEndRx = new(
+        @"(?:;|(?<![\p{L}\p{Nd}_])(?:Тогда|Цикл|Попытка|Исключение|Иначе|Экспорт|Then|Do|Try|Except|Else|Export))$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex StatementLineRx = new(
+        @"^(?:[&#]|(?:КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)(?![\p{L}\p{Nd}_])|(?:(?:Асинх|Async)\s+)?(?:Процедура|Функция|Procedure|Function)\s.*\)$)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A template may start here: only whitespace between the line start and the prefix, and the previous significant
+    /// line ends a statement (;, Тогда, Цикл, ..., a method header, a directive) — not inside a continued expression.
+    /// </summary>
     private static bool AtStatementStart(string norm, int prefixLen)
     {
         int end = norm.Length - prefixLen, i = end - 1;
         while (i >= 0 && norm[i] is ' ' or '\t') i--;
-        return i < 0 || norm[i] == '\n';
+        if (i >= 0 && norm[i] != '\n') return false;
+        // walk back over empty and comment-only lines; pos = the '\n' that ends the previous line
+        for (int pos = i; pos > 0;)
+        {
+            int start = norm.LastIndexOf('\n', pos - 1);
+            string line = StripLineComment(norm[(start + 1)..pos]).Trim();
+            if (line.Length > 0) return StatementEndRx.IsMatch(line) || StatementLineRx.IsMatch(line);
+            pos = start;
+        }
+        return true; // start of the text
+    }
+
+    private static string StripLineComment(string line)
+    {
+        bool inStr = false;
+        for (int k = 0; k + 1 < line.Length; k++)
+        {
+            if (line[k] == '"') inStr = !inStr;
+            else if (!inStr && line[k] == '/' && line[k + 1] == '/') return line[..k];
+        }
+        return line;
     }
 
     private List<Suggestion> Rank(IEnumerable<Candidate> pool, CodeContext ctx, int max)
@@ -360,6 +392,7 @@ internal sealed class CompletionEngine
             if (q.Length > 0 && c.Text == q) continue;
             int score; int[]? hl;
             if (q.Length == 0) { score = 1; hl = null; }
+            else if (c.MatchFrom > 0 && c.MatchFrom + q.Length <= c.Text.Length) { score = 1000 - c.Text.Length; hl = Enumerable.Range(c.MatchFrom, q.Length).ToArray(); }
             else (score, hl) = Score(c, q, ql, latin, swapped);
             if (score <= 0) continue;
             if (!seen.Add(c.Text)) continue; // pools are ordered by priority: first one wins

@@ -17,8 +17,11 @@ internal static class QueryCompletion
     private const RegexOptions RO = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string Id = @"[\p{L}_][\p{L}\p{Nd}_]*";
     private static readonly Regex QueryWordRx = new(@"\b(ВЫБРАТЬ|SELECT|ПОМЕСТИТЬ|УНИЧТОЖИТЬ)\b", RO);
-    private static readonly Regex SourceRx = new($@"(?<src>{Id}(?:\s*\.\s*{Id}){{1,2}})\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s+(?:КАК|AS)\s+(?<a>{Id})", RO);
-    private static readonly Regex TempSourceRx = new($@"\b(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+(?<src>{Id})\s+(?:КАК|AS)\s+(?<a>{Id})", RO);
+    // Класс.Объект[.Вирт](параметры) КАК Псевдоним; the class of the first segment is checked in Aliases.
+    private static readonly Regex SourceRx = new($@"(?<![\p{{L}}\p{{Nd}}_.])(?<src>{Id}(?:\s*\.\s*{Id}){{1,2}})\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s+(?:КАК|AS)\s+(?<a>{Id})(?!\s*\.)", RO);
+    private static readonly Regex TempSourceRx = new($@"\b(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+(?<src>{Id})\s+(?:КАК|AS)\s+(?<a>{Id})(?!\s*\.)", RO);
+    private static readonly Regex CommaSourceRx = new($@",\s*(?<src>{Id})\s+(?:КАК|AS)\s+(?<a>{Id})(?!\s*\.)", RO);
+    private static readonly Regex TailWordsRx = new(@"(?:(?<w>\p{L}+)\s+)+$", RO);
     private static readonly Regex AliasUseRx = new($@"\b(?<a>{Id})\s*\.\s*(?<f>{Id})", RO);
     private static readonly Regex ParamRx = new($@"&(?<p>{Id})", RO);
     private static readonly Regex SetParamRx = new($@"УстановитьПараметр\s*\(\s*""(?<p>[^""]+)""", RO);
@@ -94,41 +97,170 @@ internal static class QueryCompletion
     };
 
     private static List<Candidate>? _base;
+    private static ModuleModel? _paramModel;          // parameters set in the module, cached per model (worker thread only)
+    private static List<string> _paramNames = new();
+
+    /// <summary>Query text around the caret: <see cref="Before"/> ends at the caret, <see cref="Full"/> also has the rest of the query.</summary>
+    internal sealed record QueryText(string Before, string Full);
 
     /// <summary>
     /// If the caret is inside a query string, returns the query text from the opening quote to the caret
     /// (continuation bars removed); otherwise null.
     /// </summary>
-    public static string? Extract(string beforeNorm)
+    public static string? Extract(string beforeNorm) => Extract(beforeNorm, null, false)?.Before;
+
+    /// <summary>
+    /// Query text around the caret. The editor gives only a short tail before the caret, so the module model
+    /// (if it has the same text) supplies the beginning of a long query and the part after the caret
+    /// (aliases are often declared below the field list).
+    /// </summary>
+    public static QueryText? Extract(string beforeNorm, ModuleModel? model, bool atDocumentStart)
     {
         var lines = beforeNorm.Split('\n');
         var parts = new List<string>();
-        bool found = false, sawBar = false;
+        bool found = false, sawBar = false, truncated = false;
         for (int i = lines.Length - 1; i >= 0 && lines.Length - i <= 80; i--)
         {
             string line = lines[i], t = line.TrimStart(' ', '\t');
             if (t.StartsWith('|')) { parts.Insert(0, t[1..]); sawBar = true; continue; }
-            // opening line: find the quote that starts the still-open string
-            int open = -1; bool inStr = false;
-            for (int k = 0; k < line.Length; k++)
-            {
-                char c = line[k];
-                if (c == '"') { inStr = !inStr; if (inStr) open = k; }
-                else if (!inStr && c == '/' && k + 1 < line.Length && line[k + 1] == '/') break;
-            }
-            if (!inStr || open < 0) return null;
-            parts.Insert(0, line[(open + 1)..]);
-            found = true;
-            break;
+            int open = OpenQuote(line);
+            if (open >= 0) { parts.Insert(0, line[(open + 1)..]); found = true; break; }
+            // the first line of a cut tail is a continuation line whose bar was cut off
+            if (i == 0 && i < lines.Length - 1 && !atDocumentStart) { parts.Insert(0, line); truncated = true; break; }
+            return null;
         }
         if (!found && !sawBar) return null;
+
+        var after = new List<string>();
+        if (model != null)
+        {
+            try { FromModel(model, beforeNorm, atDocumentStart, lines, parts, after, ref truncated, ref found); }
+            catch (Exception ex) { Log.Debug("query text from model: " + ex.Message); }
+        }
+
         string text = string.Join("\n", parts).Replace("\"\"", "\"");
+        string? before = StripComments(text, caretLine: true);
+        if (before == null) return null; // the caret is in a query comment
+        string full = before + (after.Count > 0 ? StripComments(string.Join("\n", after).Replace("\"\"", "\""), false) : "");
+
         // short tails can begin in the middle of a long query: accept typical query words as well
-        if (QueryWordRx.IsMatch(text) || Regex.IsMatch(text, @"\b(ИЗ|ГДЕ|FROM|WHERE)\b", RO)) return text;
-        return found && text.Trim().Length == 0 ? text : null; // `= "` + start typing: let keywords show
+        if (QueryWordRx.IsMatch(before) || Regex.IsMatch(before, @"\b(ИЗ|ГДЕ|FROM|WHERE)\b", RO)
+            || sawBar && Regex.IsMatch(full, @"\b(ВЫБРАТЬ|SELECT|ИЗ|FROM)\b", RO)
+            || truncated && Regex.IsMatch(full, @"\b(КАК|AS)\b", RO)) // a cut tail of a field list
+            return new QueryText(before, full);
+        return found && before.Trim().Length == 0 ? new QueryText(before, full) : null; // `= "` + start typing: let keywords show
     }
 
-    public static List<Candidate> Pool(string queryText, ModuleModel? model, MetadataIndex? md)
+    private static void FromModel(ModuleModel model, string beforeNorm, bool atDocumentStart, string[] lines,
+        List<string> parts, List<string> after, ref bool truncated, ref bool found)
+    {
+        if (model.LocateCaretLine(beforeNorm, atDocumentStart) is not int cl) return;
+        var ml = model.Lines;
+        if (cl < 0 || cl >= ml.Length) return;
+
+        // beginning of the query above the tail
+        if (truncated)
+        {
+            int top = cl - (lines.Length - 1);
+            if (top >= 0 && ml[top].EndsWith(lines[0], StringComparison.Ordinal))
+            {
+                var up = new List<string>();
+                bool ok = false;
+                for (int j = top; j >= 0 && top - j < 500; j--)
+                {
+                    string line = ml[j], t = line.TrimStart(' ', '\t');
+                    if (t.StartsWith('|')) { up.Insert(0, t[1..]); continue; }
+                    int open = OpenQuote(line);
+                    if (open >= 0) { up.Insert(0, line[(open + 1)..]); ok = true; }
+                    break;
+                }
+                if (ok)
+                {
+                    parts[0] = up[^1];
+                    up.RemoveAt(up.Count - 1);
+                    parts.InsertRange(0, up);
+                    truncated = false; found = true;
+                }
+            }
+        }
+
+        // the rest of the query after the caret: rest of the caret line, then continuation lines up to the closing quote
+        string cur = lines[^1], mcur = ml[cl];
+        bool closed = false;
+        after.Add("");
+        if (mcur.Length > cur.Length && mcur.StartsWith(cur, StringComparison.Ordinal))
+        {
+            closed = TakeUntilClose(mcur[cur.Length..], out var rest);
+            after[0] = rest;
+        }
+        for (int j = cl + 1; !closed && j < ml.Length && j - cl < 500; j++)
+        {
+            string t = ml[j].TrimStart(' ', '\t');
+            if (!t.StartsWith('|')) break;
+            closed = TakeUntilClose(t[1..], out var piece);
+            after.Add(piece);
+        }
+        if (after.Count == 1 && after[0].Length == 0) after.Clear();
+    }
+
+    /// <summary>Text up to the closing quote of the string ("" is an escaped quote); true if the quote was found.</summary>
+    private static bool TakeUntilClose(string s, out string piece)
+    {
+        for (int k = 0; k < s.Length; k++)
+        {
+            if (s[k] != '"') continue;
+            if (k + 1 < s.Length && s[k + 1] == '"') { k++; continue; }
+            piece = s[..k];
+            return true;
+        }
+        piece = s;
+        return false;
+    }
+
+    /// <summary>Position of the quote that opens a string still open at the end of the line (code line), or -1.</summary>
+    private static int OpenQuote(string line)
+    {
+        int open = -1; bool inStr = false;
+        for (int k = 0; k < line.Length; k++)
+        {
+            char c = line[k];
+            if (c == '"') { inStr = !inStr; if (inStr) open = k; }
+            else if (!inStr && c == '/' && k + 1 < line.Length && line[k + 1] == '/') break;
+        }
+        return inStr ? open : -1;
+    }
+
+    /// <summary>
+    /// Removes query comments (// outside query string literals). With <paramref name="caretLine"/> a comment on
+    /// the last line means the caret is inside it: returns null.
+    /// </summary>
+    private static string? StripComments(string text, bool caretLine)
+    {
+        if (text.IndexOf("//", StringComparison.Ordinal) < 0) return text;
+        var lines = text.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string l = lines[i];
+            bool inStr = false;
+            for (int k = 0; k + 1 < l.Length; k++)
+            {
+                if (l[k] == '"') inStr = !inStr;
+                else if (!inStr && l[k] == '/' && l[k + 1] == '/')
+                {
+                    if (caretLine && i == lines.Length - 1) return null;
+                    lines[i] = l[..k];
+                    break;
+                }
+            }
+        }
+        return string.Join("\n", lines);
+    }
+
+    public static List<Candidate> Pool(string queryText, ModuleModel? model, MetadataIndex? md) => Pool(queryText, queryText, model, md);
+
+    /// <param name="queryText">query text up to the caret</param>
+    /// <param name="fullText">the whole query (for aliases, temporary tables and parameters declared after the caret)</param>
+    public static List<Candidate> Pool(string queryText, string fullText, ModuleModel? model, MetadataIndex? md)
     {
         var ctx = CodeContext.Parse(queryText);
         var list = new List<Candidate>();
@@ -136,8 +268,8 @@ internal static class QueryCompletion
         if (ctx.Sigil == '&')
         {
             var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match m in ParamRx.Matches(queryText)) if (m.Groups["p"].Value != ctx.Prefix) names.Add(m.Groups["p"].Value);
-            if (model != null) foreach (Match m in SetParamRx.Matches(model.Text)) names.Add(m.Groups["p"].Value);
+            foreach (Match m in ParamRx.Matches(fullText)) if (m.Groups["p"].Value != ctx.Prefix) names.Add(m.Groups["p"].Value);
+            foreach (var p in ModuleParams(model)) names.Add(p);
             foreach (var n in names)
                 list.Add(new Candidate(n, CandidateKind.Param) { Detail = "параметр", Bonus = 40, Doc = () => new DocInfo { Title = "&" + n, Subtitle = "Параметр запроса", Body = $"Установите значение: Запрос.УстановитьПараметр(\"{n}\", Значение);" } });
             return list;
@@ -148,29 +280,9 @@ internal static class QueryCompletion
             var segs = Chain.Backward(queryText, ctx.DotIndex);
             if (segs == null) return list;
             var names = segs.Select(s => s.Name).ToList();
-            var aliases = Aliases(queryText);
-            string cls = ClassName(names[0], md);
+            var aliases = Aliases(fullText);
 
-            if (cls.Length > 0 && names.Count == 1)
-            {
-                if (md != null)
-                    foreach (var (n, syn) in md.QueryTables(cls))
-                        list.Add(new Candidate(n, CandidateKind.QueryTable) { Detail = cls, Bonus = 50, Doc = () => new DocInfo { Title = $"{cls}.{n}", Subtitle = "Таблица запроса", Body = syn } });
-                return list;
-            }
-            if (cls.Length > 0 && names.Count == 2 && md != null)
-            {
-                if (cls.Equals("Перечисление", StringComparison.OrdinalIgnoreCase) && TypeRegistry.TryGet("ПеречислениеМенеджер." + names[1], out var en))
-                    foreach (var v in en.Members.Values.Where(m => !m.IsMethod))
-                        list.Add(new Candidate(v.Name, CandidateKind.Field) { Detail = "значение", Bonus = 50, Doc = () => new DocInfo { Title = $"Перечисление.{names[1]}.{v.Name}", Subtitle = "Значение перечисления" } });
-                foreach (var (n, desc) in md.QuerySubTables(cls, names[1]))
-                    list.Add(new Candidate(n, CandidateKind.QueryTable) { Detail = desc.StartsWith("вирт") ? "вирт. таблица" : "табл. часть", Bonus = 75, Doc = () => new DocInfo { Title = $"{cls}.{names[1]}.{n}", Subtitle = desc } });
-                foreach (var (f, type, desc) in md.QueryFields(cls + "." + names[1]))
-                    list.Add(FieldCandidate(f, type, desc, $"{cls}.{names[1]}"));
-                return list;
-            }
-
-            // alias chain: Т.Поле.Поле.
+            // alias chain first (an alias may be named like a table class: ... КАК Документ): Т.Поле.Поле.
             if (aliases.TryGetValue(names[0], out var src))
             {
                 string? path = md != null && ClassName(src.Split('.')[0], md).Length > 0 ? src : null;
@@ -178,17 +290,42 @@ internal static class QueryCompletion
                 {
                     var f = md!.QueryFields(path).FirstOrDefault(x => x.name.Equals(names[i], StringComparison.OrdinalIgnoreCase));
                     if (f.name == null) { path = null; break; }
-                    path = f.type.Length > 0 ? MetadataIndex.QueryPathOfRef(f.type) : path.Split('.').Length == 2 ? path + "." + f.name : null;
+                    if (f.type.Length > 0) path = MetadataIndex.QueryPathOfRef(f.type);
+                    else if (path.Split('.').Length == 2 && f.desc.StartsWith("Табличная часть", StringComparison.Ordinal)) path = path + "." + f.name;
+                    else path = null; // a field without a known type (Регистратор, ВидДвижения...): nothing to offer
                 }
                 if (path != null)
                 {
                     foreach (var (f, type, desc) in md!.QueryFields(path)) list.Add(FieldCandidate(f, type, desc, path));
                     return list;
                 }
+                if (md != null && names.Count > 1) return list;
+            }
+            else
+            {
+                string cls = ClassName(names[0], md);
+                if (cls.Length > 0 && names.Count == 1)
+                {
+                    if (md != null)
+                        foreach (var (n, syn) in md.QueryTables(cls))
+                            list.Add(new Candidate(n, CandidateKind.QueryTable) { Detail = cls, Bonus = 50, Doc = () => new DocInfo { Title = $"{cls}.{n}", Subtitle = "Таблица запроса", Body = syn } });
+                    return list;
+                }
+                if (cls.Length > 0 && names.Count == 2 && md != null)
+                {
+                    if (cls.Equals("Перечисление", StringComparison.OrdinalIgnoreCase) && TypeRegistry.TryGet("ПеречислениеМенеджер." + names[1], out var en))
+                        foreach (var v in en.Members.Values.Where(m => !m.IsMethod))
+                            list.Add(new Candidate(v.Name, CandidateKind.Field) { Detail = "значение", Bonus = 50, Doc = () => new DocInfo { Title = $"Перечисление.{names[1]}.{v.Name}", Subtitle = "Значение перечисления" } });
+                    foreach (var (n, desc) in md.QuerySubTables(cls, names[1]))
+                        list.Add(new Candidate(n, CandidateKind.QueryTable) { Detail = desc.StartsWith("вирт") ? "вирт. таблица" : "табл. часть", Bonus = 75, Doc = () => new DocInfo { Title = $"{cls}.{names[1]}.{n}", Subtitle = desc } });
+                    foreach (var (f, type, desc) in md.QueryFields(cls + "." + names[1]))
+                        list.Add(FieldCandidate(f, type, desc, $"{cls}.{names[1]}"));
+                    return list;
+                }
             }
             // no metadata: fields already used after the same alias
             if (names.Count == 1)
-                foreach (var f in AliasUseRx.Matches(queryText).Cast<Match>()
+                foreach (var f in AliasUseRx.Matches(fullText).Cast<Match>()
                              .Where(m => m.Groups["a"].Value.Equals(names[0], StringComparison.OrdinalIgnoreCase))
                              .Select(m => m.Groups["f"].Value).Where(f => f != ctx.Prefix).Distinct(StringComparer.OrdinalIgnoreCase))
                     list.Add(new Candidate(f, CandidateKind.QueryField) { Detail = "поле", Bonus = 40, Doc = () => new DocInfo { Title = $"{names[0]}.{f}", Subtitle = "Поле, уже используемое в тексте запроса" } });
@@ -196,16 +333,68 @@ internal static class QueryCompletion
         }
 
         // plain word: aliases, temp tables, keywords, functions, table classes
-        foreach (var (alias, source) in Aliases(queryText))
+        foreach (var (alias, source) in Aliases(fullText))
             list.Add(new Candidate(alias, CandidateKind.Local) { Detail = MetadataIndex.Short(source), Bonus = 60, Doc = () => new DocInfo { Title = alias, Subtitle = "Псевдоним таблицы", Body = source } });
-        foreach (Match m in TempTableRx.Matches(queryText))
-        {
-            string tt = m.Groups["t"].Value;
+        foreach (var tt in TempTables(fullText))
             list.Add(new Candidate(tt, CandidateKind.QueryTable) { Detail = "врем. таблица", Bonus = 55, Doc = () => new DocInfo { Title = tt, Subtitle = "Временная таблица (ПОМЕСТИТЬ)" } });
-        }
-        list.AddRange(Base());
+        AddKeywords(list, queryText, ctx.Prefix);
         return list;
     }
+
+    /// <summary>
+    /// Base candidates; a multi-word keyword (ЛЕВОЕ СОЕДИНЕНИЕ) is offered only when it starts with the prefix, or when
+    /// the words typed before the prefix are its first words: then it inserts only the missing tail (ЛЕВОЕ СОЕ → СОЕДИНЕНИЕ).
+    /// </summary>
+    private static void AddKeywords(List<Candidate> list, string queryText, string prefix)
+    {
+        string pl = prefix.ToLowerInvariant();
+        string? swapped = Translit.IsLatin(prefix) ? Translit.SwapLayout(pl) : null;
+        string[]? typed = null;
+        foreach (var c in Base())
+        {
+            if (c.Text.IndexOf(' ') < 0) { list.Add(c); continue; }
+            if (c.Lower.StartsWith(pl, StringComparison.Ordinal) || swapped != null && c.Lower.StartsWith(swapped, StringComparison.Ordinal))
+            {
+                list.Add(c);
+                continue;
+            }
+            typed ??= TypedWords(queryText, prefix.Length);
+            var words = c.Text.Split(' ');
+            for (int n = Math.Min(words.Length - 1, typed.Length); n >= 1; n--)
+            {
+                bool match = true;
+                for (int w = 0; w < n && match; w++)
+                    match = typed[typed.Length - n + w].Equals(words[w], StringComparison.OrdinalIgnoreCase);
+                if (!match || !words[n].StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                list.Add(new Candidate(c.Text, c.Kind) { Detail = c.Detail, Bonus = c.Bonus + 10, Doc = c.Doc, Insert = string.Join(" ", words[n..]),
+                    MatchFrom = string.Join(" ", words[..n]).Length + 1 });
+                break;
+            }
+        }
+    }
+
+    /// <summary>Words separated only by whitespace right before the prefix (last at the end).</summary>
+    private static string[] TypedWords(string queryText, int prefixLen)
+    {
+        string head = queryText[..Math.Max(0, queryText.Length - prefixLen)];
+        if (head.Length > 200) head = head[^200..];
+        var m = TailWordsRx.Match(head);
+        return m.Success ? m.Groups["w"].Captures.Select(x => x.Value).ToArray() : Array.Empty<string>();
+    }
+
+    private static IEnumerable<string> ModuleParams(ModuleModel? model)
+    {
+        if (model == null) return Array.Empty<string>();
+        if (!ReferenceEquals(model, _paramModel))
+        {
+            _paramNames = SetParamRx.Matches(model.Text).Select(m => m.Groups["p"].Value).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            _paramModel = model;
+        }
+        return _paramNames;
+    }
+
+    private static HashSet<string> TempTables(string queryText) =>
+        new(TempTableRx.Matches(queryText).Select(m => m.Groups["t"].Value), StringComparer.OrdinalIgnoreCase);
 
     private static Candidate FieldCandidate(string name, string type, string desc, string path) =>
         new(name, CandidateKind.QueryField)
@@ -220,14 +409,25 @@ internal static class QueryCompletion
         return classes.FirstOrDefault(c => c.Equals(word, StringComparison.OrdinalIgnoreCase)) ?? "";
     }
 
-    /// <summary>alias -> source ("Справочник.Номенклатура", "РегистрНакопления.Остатки.Остатки", "ВТ").</summary>
+    /// <summary>
+    /// Table alias -> source ("Справочник.Номенклатура", "РегистрНакопления.Остатки.Остатки", "ВТ"). Only real sources:
+    /// a table class as the first segment, or a single name after ИЗ / СОЕДИНЕНИЕ (or after a comma, if it is a
+    /// temporary table). Field aliases (Т.Артикул КАК Арт, ВЫРАЗИТЬ(Х КАК Справочник.Y)) are not table aliases.
+    /// </summary>
     public static Dictionary<string, string> Aliases(string queryText)
     {
         var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match m in SourceRx.Matches(queryText))
-            res[m.Groups["a"].Value] = Regex.Replace(m.Groups["src"].Value, @"\s+", "");
+        {
+            string src = Regex.Replace(m.Groups["src"].Value, @"\s+", "");
+            if (ClassName(src.Split('.')[0], null).Length > 0) res[m.Groups["a"].Value] = src;
+        }
         foreach (Match m in TempSourceRx.Matches(queryText))
             res.TryAdd(m.Groups["a"].Value, m.Groups["src"].Value);
+        HashSet<string>? temps = null;
+        foreach (Match m in CommaSourceRx.Matches(queryText))
+            if ((temps ??= TempTables(queryText)).Contains(m.Groups["src"].Value))
+                res.TryAdd(m.Groups["a"].Value, m.Groups["src"].Value);
         return res;
     }
 

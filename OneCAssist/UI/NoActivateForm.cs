@@ -21,6 +21,10 @@ internal abstract class NoActivateForm : Form
     protected Theme Theme = Theme.All[0];
     protected UiFonts? Fonts;
 
+    /// <summary>Paddings and limits scale with the font size (10 pt = 1.0) so a small font gives a small window.</summary>
+    protected float UiScale => (Fonts?.Size ?? 10f) / 10f;
+    protected int S(int px) => Math.Max(1, (int)Math.Round(px * UiScale));
+
     protected NoActivateForm()
     {
         FormBorderStyle = FormBorderStyle.None;

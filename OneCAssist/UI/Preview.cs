@@ -29,6 +29,12 @@ internal static class Preview
             Render(theme, items, 1, "\tРезультат = " + typed, si, file);
             Console.WriteLine($"{theme.Name}: {file}");
         }
+        {
+            // compact setup: 7 pt, 6 rows, no key hints
+            var items = engine.Query(body + "Зап", CodeContext.Parse(body + "Зап"), false);
+            var si = engine.Signature(body + "Позиция = СтрНайти(Запрос.Текст, ", false);
+            Render(Theme.All[1], items, 1, "\tРезультат = Зап", si, Path.Combine(dir, "compact-7pt.png"), 7f, 6, false);
+        }
         Scenes(dir);
         return 0;
     }
@@ -77,12 +83,15 @@ internal static class Preview
         }
     }
 
-    private static void Render(Theme theme, System.Collections.Generic.List<Suggestion> items, int selected, string codeLine, SignatureInfo? si, string file)
+    private static void Render(Theme theme, System.Collections.Generic.List<Suggestion> items, int selected, string codeLine, SignatureInfo? si, string file,
+        float fontSize = 10f, int rows = 10, bool footer = true)
     {
-        using var fonts = new UiFonts(10f);
+        using var fonts = new UiFonts(fontSize);
         using var popup = new PopupForm();
         using var doc = new DocForm();
         using var sig = new SignatureForm();
+        popup.Rows = rows;
+        popup.ShowFooter = footer;
         popup.ApplyStyle(theme, fonts);
         doc.ApplyStyle(theme, fonts);
         sig.ApplyStyle(theme, fonts);

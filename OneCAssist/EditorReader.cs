@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
@@ -50,12 +51,32 @@ internal static class EditorReader
         if (!ProcNames.TryGetValue(pid, out var e) || (DateTime.UtcNow - e.at).TotalSeconds > 30)
         {
             string name;
-            try { using var p = Process.GetProcessById((int)pid); name = p.ProcessName.ToLowerInvariant(); }
-            catch { name = ""; }
+            name = ProcessName(pid);
             e = (name, DateTime.UtcNow);
             ProcNames[pid] = e;
         }
         return e.name is "1cv8" or "1cv8t"; // 1cv8t = training edition
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder name, ref uint size);
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+    /// <summary>Lower-case exe name without extension. Cheap (no process snapshot): safe in the hook callback.</summary>
+    private static string ProcessName(uint pid)
+    {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return "";
+        try
+        {
+            var sb = new StringBuilder(1024);
+            uint size = (uint)sb.Capacity;
+            return QueryFullProcessImageName(h, 0, sb, ref size)
+                ? System.IO.Path.GetFileNameWithoutExtension(sb.ToString()).ToLowerInvariant() : "";
+        }
+        finally { CloseHandle(h); }
     }
 
     /// <summary>The module editor that has keyboard focus, or null.</summary>

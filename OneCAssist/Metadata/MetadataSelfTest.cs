@@ -144,7 +144,9 @@ internal static class MetadataSelfTest
             Check("скобка в строке по умолчанию", strParen.Count == 1 && strParen[0].ParamsText == "А = \")\", Б");
             Check("нормализация прочих типов", ConfigMetadata.NormalizeType("v8:ValueListType") == "СписокЗначений"
                                                && ConfigMetadata.NormalizeType("cfg:DocumentObject.Х") == "ДокументОбъект.Х"
-                                               && ConfigMetadata.NormalizeType("v8:Something") == "Something");
+                                               && ConfigMetadata.NormalizeType("v8:Something") == "Something"
+                                               && ConfigMetadata.NormalizeType("cfg:Characteristic.Свойства") == "Характеристика.Свойства");
+            Check("одно общее имя — не владелец", md.FindModuleOwner("Процедура ПриСозданииНаСервере(Отказ)\nКонецПроцедуры\nПроцедура Другая()\nКонецПроцедуры") == null);
         }
         catch (Exception ex)
         {

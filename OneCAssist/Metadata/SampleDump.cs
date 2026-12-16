@@ -146,7 +146,18 @@ internal static class SampleDump
             "\t\t\t<WriteMode>Independent</WriteMode>\r\n\t\t\t<MainFilterOnPeriod>true</MainFilterOnPeriod>\r\n",
             Attr("Resource", "Цена", "Цена", NumType(15, 2)) +
             Attr("Attribute", "Источник", "Источник", "\t\t\t\t\t<Type>\r\n\t\t\t\t\t\t<v8:TypeSet>cfg:DefinedType.ИсточникЦены</v8:TypeSet>\r\n\t\t\t\t\t</Type>\r\n") +
-            Attr("Dimension", "Номенклатура", "Номенклатура", RefType("cfg:CatalogRef.Номенклатура"))));
+            Attr("Dimension", "Номенклатура", "Номенклатура", RefType("cfg:CatalogRef.Номенклатура")) +
+            "\t\t\t<Form>ФормаЗаписи</Form>\r\n"));
+        Write(dir, "InformationRegisters/ЦеныНоменклатуры/Forms/ФормаЗаписи/Ext/Form.xml", PriceRecordForm);
+        Write(dir, "InformationRegisters/ЦеныНоменклатуры/Forms/ФормаЗаписи/Ext/Form/Module.bsl", Bsl(
+            "&НаСервере",
+            "Процедура ПриСозданииНаСервере(Отказ, СтандартнаяОбработка)",
+            "\tТаблица.Очистить();",
+            "КонецПроцедуры",
+            "",
+            "&НаСервере",
+            "Процедура ПриЧтенииНаСервере(ТекущийОбъект)",
+            "КонецПроцедуры"));
 
         // Accumulation register ОстаткиТоваров
         Write(dir, "AccumulationRegisters/ОстаткиТоваров.xml", Md("AccumulationRegister",
@@ -274,6 +285,21 @@ internal static class SampleDump
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content, Utf8Bom);
     }
+
+    // Record form of an information register: main attribute is a record manager; a value table without columns.
+    private static readonly string PriceRecordForm = Header +
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" " + NsAttrs + ">\r\n" +
+        "\t<AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>\r\n" +
+        "\t<Attributes>\r\n" +
+        "\t\t<Attribute name=\"Запись\" id=\"1\">\r\n" +
+        "\t\t\t<Type>\r\n\t\t\t\t<v8:Type>cfg:InformationRegisterRecordManager.ЦеныНоменклатуры</v8:Type>\r\n\t\t\t</Type>\r\n" +
+        "\t\t\t<MainAttribute>true</MainAttribute>\r\n\t\t\t<SavedData>true</SavedData>\r\n" +
+        "\t\t</Attribute>\r\n" +
+        "\t\t<Attribute name=\"Таблица\" id=\"2\">\r\n" +
+        "\t\t\t<Type>\r\n\t\t\t\t<v8:Type>v8:ValueTable</v8:Type>\r\n\t\t\t</Type>\r\n" +
+        "\t\t</Attribute>\r\n" +
+        "\t</Attributes>\r\n" +
+        "</Form>";
 
     private static readonly string NomenclatureForm = Header +
         "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" " + NsAttrs + ">\r\n" +

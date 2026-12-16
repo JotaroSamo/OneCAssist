@@ -51,7 +51,8 @@ internal sealed class MetadataIndex
     public readonly ConfigMetadata Config;
     private readonly ConcurrentDictionary<string, TypeDef?> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (MdObject obj, MdForm form)> _forms = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<int, ModuleOwner?> _owners = new();
+    private readonly ConcurrentDictionary<string, ModuleOwner?> _owners = new(StringComparer.Ordinal);
+    private const int MaxOwnerCache = 256;
 
     public MetadataIndex(ConfigMetadata config) { Config = config; }
 
@@ -63,18 +64,22 @@ internal sealed class MetadataIndex
 
     public ModuleOwner? OwnerOf(string moduleText)
     {
-        // cheap memo by the set of method headers would be ideal; the text hash is good enough between rebuilds
-        int key = moduleText.Length ^ (moduleText.Length > 0 ? moduleText.GetHashCode() : 0);
-        return _owners.GetOrAdd(key, _ =>
+        if (string.IsNullOrEmpty(moduleText)) return null;
+        // Memo by the set of method names: ordinary edits inside methods do not change it.
+        var names = BslScanner.MethodNames(moduleText);
+        if (names.Count == 0) return null;
+        string key = string.Join("\n", names.Select(n => n.ToLowerInvariant()).OrderBy(n => n, StringComparer.Ordinal));
+        if (_owners.TryGetValue(key, out var cached)) return cached;
+        ModuleOwner? owner = null;
+        try
         {
-            try
-            {
-                var r = Config.FindModuleOwner(moduleText);
-                if (r is not { } o || o.obj == null) return null;
-                return new ModuleOwner(o.obj, o.form, o.moduleKind);
-            }
-            catch (Exception ex) { Log.Debug("owner: " + ex.Message); return null; }
-        });
+            if (Config.FindModuleOwner(names, moduleText.Length) is { } o && o.obj != null)
+                owner = new ModuleOwner(o.obj, o.form, o.moduleKind);
+        }
+        catch (Exception ex) { Log.Debug("owner: " + ex.Message); }
+        if (_owners.Count >= MaxOwnerCache) _owners.Clear();
+        _owners[key] = owner;
+        return owner;
     }
 
     // ------------------------------------------------------------------ head resolution
@@ -93,9 +98,12 @@ internal sealed class MetadataIndex
                 if (attr != null)
                 {
                     string? t = attr.Types.FirstOrDefault();
-                    if (t != null && IsObjectType(t)) return new TypeRef("ДанныеФормы:" + t);
+                    if (t != null && (IsObjectType(t) || t.StartsWith("РегистрСведенийМенеджерЗаписи.", StringComparison.Ordinal)))
+                        return new TypeRef("ДанныеФормы:" + t);
                     if (form.AttributeColumns.TryGetValue(attr.Name, out var cols))
                         return new TypeRef("ДанныеФормыКоллекция") { RowExtra = new HashSet<string>(cols.Select(c => c.Name), StringComparer.OrdinalIgnoreCase) };
+                    // a value table on a form is form data, not ТаблицаЗначений
+                    if (t == "ТаблицаЗначений") return new TypeRef("ДанныеФормыКоллекция");
                     return t != null ? new TypeRef(t) : null;
                 }
             }
@@ -124,7 +132,7 @@ internal sealed class MetadataIndex
             foreach (var a in form.Attributes)
                 yield return (a.Name, a.Types.Count > 0 ? ": " + Short(a.Types[0]) : "реквизит", $"Реквизит формы {form.Name}", Describe(a.Synonym, a.Comment, TypesText(a)), CandidateKind.Field);
         }
-        else if (owner.Kind == "Object")
+        else if (owner.Kind == "Object" && Info(obj.Kind)?.Obj != null) // record set modules of registers: no attributes as globals
         {
             foreach (var a in AllAttributes(obj))
                 yield return (a.Name, a.Types.Count > 0 ? ": " + Short(a.Types[0]) : "реквизит", $"Реквизит {KindTitle(obj.Kind)}.{obj.Name}", Describe(a.Synonym, a.Comment, TypesText(a)), CandidateKind.Field);
@@ -179,10 +187,11 @@ internal sealed class MetadataIndex
             if (prefix == k.Manager && parts.Length == 2) return Manager(k, obj);
             if (prefix == k.Ref && parts.Length == 2) return RefType(k, obj, name, isObject: false);
             if (prefix == k.Obj && parts.Length == 2) return RefType(k, obj, name, isObject: true);
+            // registers first: their selections carry dimensions/resources, not reference attributes
+            if (parts.Length == 2) { var r = RegisterType(k, obj, prefix, name); if (r != null) return r; }
             if (prefix == k.Selection && parts.Length == 2) return Selection(k, obj, name);
             if (k.TabPrefix != null && parts.Length == 3 && prefix == k.TabPrefix + "ТабличнаяЧасть") return Tabular(k, obj, parts[2], name);
             if (k.TabPrefix != null && parts.Length == 3 && prefix == k.TabPrefix + "ТабличнаяЧастьСтрока") return TabularRow(k, obj, parts[2], name);
-            if (parts.Length == 2) { var r = RegisterType(k, obj, prefix, name); if (r != null) return r; }
         }
         return null;
     }
@@ -196,7 +205,7 @@ internal sealed class MetadataIndex
             {
                 if (!TypeRegistry.TryGet(arg, out var objDef)) return null;
                 var def = new TypeDef { Name = name, Description = "Данные формы (основной реквизит Объект): " + arg };
-                foreach (var m in objDef.Members.Values.Where(m => !m.IsMethod))
+                foreach (var m in objDef.Members.Values.Where(m => !m.IsMethod && !NotInFormData.Contains(m.Name)))
                 {
                     string ret = m.Returns.Contains("ТабличнаяЧасть.") ? "ДанныеФормыКоллекция:" + m.Returns : m.Returns;
                     def.Members[m.Name] = new BuiltinDoc { Name = m.Name, Returns = ret, Description = m.Description, Owner = "Объект" };
@@ -241,6 +250,9 @@ internal sealed class MetadataIndex
         return null;
     }
 
+    // object properties that do not exist in form data
+    private static readonly HashSet<string> NotInFormData = new(StringComparer.OrdinalIgnoreCase) { "ДополнительныеСвойства", "ОбменДанными", "Движения" };
+
     private string? TabularOfDataPath(MdObject obj, MdForm form, string dataPath)
     {
         var p = dataPath.Split('.');
@@ -275,9 +287,11 @@ internal sealed class MetadataIndex
             case MdKind.ChartOfCharacteristicTypes:
             case MdKind.ChartOfAccounts:
             case MdKind.ExchangePlan:
+                if (k.Kind != MdKind.ExchangePlan)
+                    foreach (var v in o.EnumValues) Prop(def, v, r!, "Предопределённый элемент.");
                 Method(def, "НайтиПоКоду", "Код", r!, "Находит элемент по коду.");
                 Method(def, "НайтиПоНаименованию", "Наименование, [ТочноеСоответствие]", r!, "Находит элемент по наименованию.");
-                Method(def, "Выбрать", "", sel!, "Выборка элементов.");
+                Method(def, "Выбрать", k.Kind == MdKind.ExchangePlan ? "[Отбор], [Порядок]" : "[Родитель], [Отбор], [Порядок]", sel!, "Выборка элементов.");
                 if (k.Kind == MdKind.ChartOfCharacteristicTypes) Method(def, "СоздатьЭлемент", "", ob!, "Создаёт новый вид характеристики.");
                 if (k.Kind == MdKind.ChartOfAccounts) Method(def, "СоздатьСчет", "", ob!, "Создаёт новый счёт.");
                 if (k.Kind == MdKind.ExchangePlan) { Method(def, "СоздатьУзел", "", ob!, "Создаёт новый узел плана обмена."); Method(def, "ЭтотУзел", "", r!, "Ссылка на узел этой информационной базы."); }
@@ -300,7 +314,8 @@ internal sealed class MetadataIndex
             {
                 bool periodic = IsPeriodic(o);
                 Method(def, "СоздатьНаборЗаписей", "", "РегистрСведенийНаборЗаписей." + o.Name, "Создаёт набор записей регистра.");
-                Method(def, "СоздатьМенеджерЗаписи", "", "РегистрСведенийМенеджерЗаписи." + o.Name, "Создаёт менеджер одной записи регистра.");
+                if (!o.RecorderSubordinate) // records of a subordinate register are written only by sets
+                    Method(def, "СоздатьМенеджерЗаписи", "", "РегистрСведенийМенеджерЗаписи." + o.Name, "Создаёт менеджер одной записи регистра.");
                 if (periodic)
                 {
                     Method(def, "Выбрать", "[НачалоИнтервала], [КонецИнтервала], [Отбор], [Порядок]", "РегистрСведенийВыборка." + o.Name, "Выборка записей регистра.");
@@ -319,8 +334,8 @@ internal sealed class MetadataIndex
             case MdKind.AccumulationRegister:
                 Method(def, "СоздатьНаборЗаписей", "", "РегистрНакопленияНаборЗаписей." + o.Name, "Создаёт набор записей регистра.");
                 Method(def, "Выбрать", "[НачалоИнтервала], [КонецИнтервала], [Отбор], [Порядок]", "РегистрНакопленияВыборка." + o.Name, "Выборка записей регистра.");
-                if (!IsTurnovers(o)) Method(def, "Остатки", "[Период], [Условие], [Измерения], [Ресурсы]", "ТаблицаЗначений", "Остатки на дату.");
-                Method(def, "Обороты", "[НачалоПериода], [КонецПериода], [Условие], [Измерения], [Ресурсы]", "ТаблицаЗначений", "Обороты за период.");
+                if (!IsTurnovers(o)) Method(def, "Остатки", "[Период], [Отбор], [Измерения], [Ресурсы]", "ТаблицаЗначений", "Остатки на дату.");
+                Method(def, "Обороты", "[НачалоПериода], [КонецПериода], [Отбор], [Измерения], [Ресурсы]", "ТаблицаЗначений", "Обороты за период.");
                 break;
             case MdKind.DataProcessor:
             case MdKind.Report:
@@ -342,7 +357,7 @@ internal sealed class MetadataIndex
     {
         var def = new TypeDef { Name = name, Description = Describe(o.Synonym, o.Comment, (isObject ? "Объект: " : "Ссылка: ") + $"{k.Title}.{o.Name}") };
         string r = k.Ref != null ? k.Ref + "." + o.Name : name, ob = k.Obj + "." + o.Name;
-        if (k.Ref != null) Prop(def, "Ссылка", r, "Ссылка на объект.");
+        if (k.Ref != null && k.Kind != MdKind.Enum) Prop(def, "Ссылка", r, "Ссылка на объект.");
         switch (k.Kind)
         {
             case MdKind.Catalog:
@@ -376,7 +391,8 @@ internal sealed class MetadataIndex
         {
             if (k.Obj != null) Method(def, "ПолучитьОбъект", "", ob, "Читает объект из базы для изменения.");
             Method(def, "Пустая", "", "Булево", "Истина, если ссылка пустая.");
-            Method(def, "УникальныйИдентификатор", "", "УникальныйИдентификатор", "Уникальный идентификатор ссылки.");
+            if (k.Kind != MdKind.Enum)
+                Method(def, "УникальныйИдентификатор", "", "УникальныйИдентификатор", "Уникальный идентификатор ссылки.");
         }
         else
         {
@@ -400,8 +416,11 @@ internal sealed class MetadataIndex
                 Prop(def, "ОбменДанными", "", "Параметры обмена данными (ОбменДанными.Загрузка — запись без проверок).");
             }
             Method(def, "ПроверитьЗаполнение", "", "Булево", "Проверяет заполнение реквизитов (проверка заполнения).");
-            Method(def, "Заполнить", "ДанныеЗаполнения", "", "Вызывает обработку заполнения объекта.");
-            Prop(def, "ДополнительныеСвойства", "Структура", "Произвольные данные, передаваемые между обработчиками событий.");
+            if (k.Ref != null) // data processors and reports have neither
+            {
+                Method(def, "Заполнить", "ДанныеЗаполнения", "", "Вызывает обработку заполнения объекта.");
+                Prop(def, "ДополнительныеСвойства", "Структура", "Произвольные данные, передаваемые между обработчиками событий.");
+            }
         }
         Method(def, "Метаданные", "", "ОбъектМетаданных", "Объект метаданных.");
         return def;
@@ -450,7 +469,6 @@ internal sealed class MetadataIndex
         if (t == null) return null;
         var def = new TypeDef { Name = name, Description = $"Строка табличной части {o.Name}.{t.Name}" };
         Prop(def, "НомерСтроки", "Число", "Номер строки (с 1).");
-        if (k.Ref != null) Prop(def, "Ссылка", k.Ref + "." + o.Name, "Ссылка на владельца табличной части.");
         foreach (var a in t.Attributes) Prop(def, a.Name, a.Types.FirstOrDefault() ?? "", Describe(a.Synonym, a.Comment, TypesText(a)));
         return def;
     }
@@ -465,12 +483,12 @@ internal sealed class MetadataIndex
         void Fields(TypeDef d)
         {
             if (info && IsPeriodic(o) || accum) Prop(d, "Период", "Дата", "Период записи.");
-            if (accum)
+            if (accum || o.RecorderSubordinate)
             {
                 Prop(d, "Регистратор", "", "Документ-регистратор."); Prop(d, "НомерСтроки", "Число", "Номер строки.");
                 Prop(d, "Активность", "Булево", "Запись активна.");
-                if (!IsTurnovers(o)) Prop(d, "ВидДвижения", "ВидДвиженияНакопления", "Приход или расход.");
             }
+            if (accum && !IsTurnovers(o)) Prop(d, "ВидДвижения", "ВидДвиженияНакопления", "Приход или расход.");
             foreach (var a in o.Dimensions) Prop(d, a.Name, a.Types.FirstOrDefault() ?? "", Describe(a.Synonym, a.Comment, "Измерение"));
             foreach (var a in o.Resources) Prop(d, a.Name, a.Types.FirstOrDefault() ?? "", Describe(a.Synonym, a.Comment, "Ресурс"));
             foreach (var a in o.Attributes) Prop(d, a.Name, a.Types.FirstOrDefault() ?? "", Describe(a.Synonym, a.Comment, "Реквизит"));
@@ -571,7 +589,7 @@ internal sealed class MetadataIndex
         if (p.Length < 2) return res;
         var k = Kinds.FirstOrDefault(x => x.QueryTable != null && x.QueryTable.Equals(p[0], StringComparison.OrdinalIgnoreCase));
         var o = k != null ? Config.Find(k.Kind, p[1]) : null;
-        if (o == null) return res;
+        if (o == null || k!.Kind == MdKind.AccountingRegister) return res; // accounting registers: fields depend on the chart of accounts
         void A(MdAttribute a, string kind) => res.Add((a.Name, a.Types.FirstOrDefault() ?? "", Describe(a.Synonym, a.Comment, kind)));
         string? refType = k!.Ref != null ? k.Ref + "." + o.Name : null;
 
@@ -597,6 +615,11 @@ internal sealed class MetadataIndex
                     break;
                 case MdKind.InformationRegister:
                     if (IsPeriodic(o)) res.Add(("Период", "Дата", "Период"));
+                    if (o.RecorderSubordinate)
+                    {
+                        res.Add(("Регистратор", "", "Регистратор")); res.Add(("НомерСтроки", "Число", "Номер строки"));
+                        res.Add(("Активность", "Булево", "Активность"));
+                    }
                     break;
                 case MdKind.AccumulationRegister:
                     res.Add(("Период", "Дата", "Период")); res.Add(("Регистратор", "", "Регистратор"));
@@ -620,8 +643,13 @@ internal sealed class MetadataIndex
             foreach (var a in tsec.Attributes) A(a, "Реквизит табличной части");
             return res;
         }
+        // virtual tables only; any other name (a field without a known type: Регистратор, ВидДвижения...) has no fields
+        string v = sub.ToLowerInvariant();
+        bool known = k.Kind == MdKind.InformationRegister && IsPeriodic(o) && v is "срезпоследних" or "срезпервых"
+                     || k.Kind == MdKind.AccumulationRegister && (v == "обороты" || !IsTurnovers(o) && v is "остатки" or "остаткииобороты");
+        if (!known) return res;
         foreach (var a in o.Dimensions) A(a, "Измерение");
-        switch (sub.ToLowerInvariant())
+        switch (v)
         {
             case "срезпоследних": case "срезпервых":
                 res.Add(("Период", "Дата", "Период"));

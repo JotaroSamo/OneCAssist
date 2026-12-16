@@ -16,6 +16,8 @@ internal sealed class Settings
     public bool ShowSignature { get; set; } = true;
     public string MetadataPath { get; set; } = "";   // folder of "Выгрузить конфигурацию в файлы", "" = none
     public bool Snippets { get; set; } = true;
+    public int ListRows { get; set; } = 10;          // visible rows in the completion list
+    public bool ShowFooter { get; set; } = true;     // key hints line under the list
 
     private static string PathName => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "settings.json");
@@ -27,7 +29,8 @@ internal sealed class Settings
             if (File.Exists(PathName))
             {
                 var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(PathName)) ?? new Settings();
-                s.FontSize = float.IsFinite(s.FontSize) ? Math.Clamp(s.FontSize, 7f, 24f) : 10f; // hand-edited file
+                s.FontSize = float.IsFinite(s.FontSize) ? Math.Clamp(s.FontSize, 6f, 24f) : 10f; // hand-edited file
+                s.ListRows = Math.Clamp(s.ListRows, 3, 30);
                 return s;
             }
         }

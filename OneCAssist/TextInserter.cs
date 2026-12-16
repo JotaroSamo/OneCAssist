@@ -32,6 +32,45 @@ internal static class TextInserter
     }
 
     public const ushort VK_LEFT = 0x25, VK_UP = 0x26, VK_END = 0x23;
+    private const ushort VK_SHIFT = 0x10;
+
+    /// <summary>One key press (marked: our hook ignores it).</summary>
+    public static void Press(ushort vk)
+    {
+        var inputs = new List<Native.INPUT>();
+        AddVk(inputs, vk);
+        Send(inputs);
+    }
+
+    /// <summary>
+    /// Replays keys held during template expansion as ordinary (unmarked) key presses, so they go through the
+    /// current layout and our hook sees them like normal typing.
+    /// </summary>
+    public static void ReplayKeys(IEnumerable<(System.Windows.Forms.Keys vk, bool shift)> keys)
+    {
+        var inputs = new List<Native.INPUT>();
+        foreach (var (vk, shift) in keys)
+        {
+            if (shift) inputs.Add(Raw(VK_SHIFT, 0));
+            inputs.Add(Raw((ushort)vk, 0));
+            inputs.Add(Raw((ushort)vk, Native.KEYEVENTF_KEYUP));
+            if (shift) inputs.Add(Raw(VK_SHIFT, Native.KEYEVENTF_KEYUP));
+        }
+        if (inputs.Count > 0) Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.INPUT>());
+    }
+
+    private static Native.INPUT Raw(ushort vk, uint flags) => new()
+    {
+        type = Native.INPUT_KEYBOARD,
+        U = new Native.InputUnion { ki = new Native.KEYBDINPUT { wVk = vk, dwFlags = flags } },
+    };
+
+    private static void Send(List<Native.INPUT> inputs)
+    {
+        if (inputs.Count == 0) return;
+        uint sent = Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.INPUT>());
+        if (sent != inputs.Count) Log.Write($"SendInput: sent {sent}/{inputs.Count} (UIPI? run with the same rights as 1C)");
+    }
 
     /// <summary>Presses navigation keys (extended): e.g. (VK_UP, 2), (VK_END, 1), (VK_LEFT, 5).</summary>
     public static void Navigate(params (ushort vk, int count)[] keys)
@@ -39,7 +78,7 @@ internal static class TextInserter
         var inputs = new List<Native.INPUT>();
         foreach (var (vk, n) in keys)
             for (int i = 0; i < n; i++) AddVk(inputs, vk, KEYEVENTF_EXTENDEDKEY);
-        if (inputs.Count > 0) Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.INPUT>());
+        Send(inputs);
     }
 
     private static void AddVk(List<Native.INPUT> list, ushort vk, uint extra = 0)
