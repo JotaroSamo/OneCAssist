@@ -80,6 +80,7 @@ internal sealed class Assistant : ApplicationContext
 
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "uia-worker" }; // MTA by default
         _worker.Start();
+        Autostart.RefreshPath();
         if (_settings.MetadataPath.Length > 0) LoadMetadata(_settings.MetadataPath);
         Log.Write($"OneCAssist {Program.Version} запущен. Ctrl+Alt+Space — вызвать вручную. Двойной клик по иконке — пауза.");
     }
@@ -114,6 +115,12 @@ internal sealed class Assistant : ApplicationContext
         menu.Items.Add(Toggle("Enter тоже вставляет", () => _settings.AcceptOnEnter, v => _settings.AcceptOnEnter = v));
         menu.Items.Add(Toggle("Вставлять скобки у методов", () => _settings.InsertParens, v => _settings.InsertParens = v));
         menu.Items.Add(Toggle("Шаблоны (Если…, Для Каждого…, Попытка…)", () => _settings.Snippets, v => _settings.Snippets = v));
+        menu.Items.Add(new ToolStripMenuItem("Запускать вместе с Windows", null, (_, _) =>
+        {
+            if (!Autostart.Set(!Autostart.IsEnabled))
+                _tray.ShowBalloonTip(3000, "OneCAssist", "Не удалось изменить автозапуск (подробности в логе).", ToolTipIcon.Warning);
+            Changed();
+        }) { Checked = Autostart.IsEnabled });
 
         var md = new ToolStripMenuItem("Метаданные конфигурации");
         md.DropDownItems.Add(new ToolStripMenuItem(_mdStatus) { Enabled = false });
