@@ -43,5 +43,17 @@ internal static partial class SelfTest
         Check(QualityChecks.Plan(model, new[] { new Problem(1, 5, Severity.Error, "", new QuickFix("", 1, 5, 7, "И")),
             new Problem(0, 0, Severity.Error, "", new QuickFix("", 0, 0, 0, ";")) }) == null,
             "пакетная правка: исключены изменения литералов и неоднозначные вставки");
+        var partial = QualityChecks.PlanChanges(model, plan!.Changes.Skip(1).Take(1));
+        Check(partial is { First: 0, Last: 0, After: "Если А&&Б ИЛИ В Тогда" } &&
+            partial.MoveColumn(0, 13) == 14 && partial.MoveColumn(1, 13) == 13,
+            "пакетная правка: только выбранный оператор влияет на текст, диапазон и курсор");
+        Check(QualityChecks.PlanChanges(model, plan.Changes.Take(0)) == null,
+            "пакетная правка: пустой выбор не меняет модуль");
+        foreach (string input in new[] { "Если А===Б &&& В Тогда", "Х = \"текст\n\n  |&& ;; ==" })
+        {
+            var broken = new ModuleModel(input);
+            Check(QualityChecks.Plan(broken, Diagnostics.Check(broken)) == null,
+                "пакетная правка: пропустить неоднозначный фрагмент " + input.Split('\n')[0]);
+        }
     }
 }

@@ -787,7 +787,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void NavAccept(Suggestion s)
     {
         if (!_nav.Visible || !ReferenceEquals(_nav.Selected, s)) return;
-        if (_batch != null) return;
+        if (_batch != null) { ToggleBatch(s.Candidate.Index); return; }
         if (_previewPlan != null) { ToggleRename(s.Candidate.Index); return; }
         if (_renaming) return;
         if (_search != null && _shownFilter != _navFilter) return;

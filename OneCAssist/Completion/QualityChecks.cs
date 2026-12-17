@@ -100,8 +100,11 @@ internal static class QualityChecks
     }
 
     internal static Batch? Plan(ModuleModel model, IEnumerable<Problem> problems)
+        => PlanChanges(model, problems.Select(p => p.Fix).OfType<QuickFix>());
+
+    internal static Batch? PlanChanges(ModuleModel model, IEnumerable<QuickFix> changes)
     {
-        var edits = problems.Select(p => p.Fix).OfType<QuickFix>().Where(Safe).Distinct().Take(501)
+        var edits = changes.Where(Safe).Distinct().Take(501)
             .OrderBy(f => f.Line).ThenBy(f => f.Col).ToArray();
         if (edits.Length is 0 or > 500) return null;
         int first = edits[0].Line, last = edits[^1].Line;
@@ -121,9 +124,13 @@ internal static class QualityChecks
             if (f.Line < 0 || f.Line >= model.LineCount || f.Col < 0 || f.EndCol <= f.Col ||
                 f.EndCol > model.Lines[f.Line].Length || f.CaretLine >= 0) return false;
             string code = model.CodeLine(f.Line);
-            if (f.EndCol > code.Length || code.TrimStart().StartsWith('#')) return false;
+            if (f.EndCol > code.Length || code.AsSpan().TrimStart() is ['#' or '|', ..]) return false;
             string old = code[f.Col..f.EndCol];
             if (model.Lines[f.Line][f.Col..f.EndCol] != old) return false;
+            // Never replace a fragment of a longer, ambiguous operator such as === or &&&.
+            const string operators = "=!<>&|";
+            if (old.Length == 2 && (f.Col > 0 && operators.Contains(code[f.Col - 1]) ||
+                f.EndCol < code.Length && operators.Contains(code[f.EndCol]))) return false;
             return (old, f.Text) switch
             {
                 (";", "") => code[..f.Col].TrimEnd().EndsWith(';'),

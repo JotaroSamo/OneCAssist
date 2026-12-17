@@ -56,6 +56,12 @@ internal static class Preview
         var items = Diagnostics.Check(bm).Select(p => new NavItem(p.Line, p.Col, $"{p.Line + 1}: {p.Message}", bm.MethodAt(p.Line)?.Name ?? "",
             p.Severity switch { Severity.Error => CandidateKind.Error, Severity.Warning => CandidateKind.Warning, _ => CandidateKind.Hint })).ToList();
         RenderNav(theme, items, 0, $"Проблемы: {items.Count}  ·  Enter — перейти  ·  Esc", "\t// Ctrl+Alt+E", Path.Combine(dir, "scene-problems.png"));
+        var sample = new ModuleModel("Если Код == 1 && Готов Тогда\n    Обновить();;\nКонецЕсли;");
+        var plan = QualityChecks.Plan(sample, Diagnostics.Check(sample))!;
+        var batch = Assistant.BatchRows(sample, plan);
+        batch[1] = batch[1] with { Text = "[ ]" + batch[1].Text[3..] };
+        RenderNav(theme, batch, 1, "2/3 · Пробел — выбор · Enter — применить · Esc — отмена",
+            "\t// Ctrl+Alt+Shift+E", Path.Combine(dir, "scene-batch.png"));
     }
 
     /// <summary>The problem of the caret line with its quick fix, and the rename input.</summary>
