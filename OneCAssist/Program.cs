@@ -28,6 +28,7 @@ internal static class Program
         if (args.Contains("--dump")) return Dump(args.SkipWhile(a => a != "--dump").Skip(1).Where(a => !a.StartsWith('-')).ToArray());
         if (args.Contains("--diag")) return Diag();
         if (args.Contains("--selftest")) return SelfTest.Run();
+        if (args.Contains("--benchmark")) return EngineBenchmark.Run();
         if (args.Contains("--preview"))
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
