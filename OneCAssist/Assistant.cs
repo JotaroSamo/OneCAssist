@@ -1203,7 +1203,7 @@ internal sealed partial class Assistant : ApplicationContext
                 var rdef = Navigation.Definition(model, line, word, false);
                 if (rdef == null) { Message(seq, "Переименовать", $"«{word}» не объявлено в этом модуле: переименовать можно переменную, параметр или метод модуля", caret); return; }
                 var rv = model.FindVar(word, model.MethodAt(line));
-                var rm = rv == null ? model.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase)) : null;
+                var rm = rv == null ? model.FindMethod(word) : null;
                 int rcount = Navigation.RenameCount(model, line, word);
                 string rscope = rv is { Method: { } rmm } ? $"методе {rmm.Name}" : "модуле";
                 PostUi(() => ShowRename(seq, word, line, rcol, rcount, rscope, rm?.Export == true, caret, snap.Document, model.Lines));

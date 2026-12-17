@@ -7,6 +7,11 @@ internal static partial class SelfTest
 {
     private static void Navigation20Checks()
     {
+        var index = new ModuleModel("// начало\nПроцедура Тест()\nКонецПроцедуры\n\nПроцедура тест()\nА = 1;\nПроцедура Вторая()\n");
+        Check(index.FindMethod("ТЕСТ") == index.Methods[0] && index.FindMethod("НетМетода") == null &&
+              index.MethodAt(null) == null && Enumerable.Range(-1, index.LineCount + 2).All(line =>
+                  index.MethodAt(line) == index.Methods.FirstOrDefault(x => x.StartLine <= line && line <= x.EndLine)),
+            "Индекс методов: дубликаты, пробелы между методами и неполное тело");
         var m = new ModuleModel("""
             Перем Остаток;
             Процедура Показать()

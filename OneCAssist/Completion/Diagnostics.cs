@@ -240,7 +240,7 @@ internal static class Diagnostics
                 if (side == ExecSide.Unknown) continue;
                 bool call = w.Next == '(' && !string.Equals(w.Prev, "Новый", StringComparison.OrdinalIgnoreCase)
                             && !string.Equals(w.Prev, "New", StringComparison.OrdinalIgnoreCase);
-                if (call && m.Methods.FirstOrDefault(x => x.Name.Equals(w.Text, StringComparison.OrdinalIgnoreCase)) is { } callee)
+                if (call && m.FindMethod(w.Text) is { } callee)
                 {
                     var cs = Directives.SideOf(callee, true);
                     if (!Directives.CanCall(side, cs))

@@ -557,7 +557,7 @@ internal sealed class CompletionEngine
         switch (c.Kind)
         {
             case CandidateKind.Method:
-                var callee = model.Methods.FirstOrDefault(x => x.Name.Equals(c.Text, StringComparison.OrdinalIgnoreCase));
+                var callee = model.FindMethod(c.Text);
                 return callee == null || Directives.CanCall(side, Directives.SideOf(callee, true));
             case CandidateKind.GlobalProperty:
                 return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text));

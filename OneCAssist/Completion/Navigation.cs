@@ -73,7 +73,7 @@ internal static class Navigation
             }
             return Item(m, line, ColOf(m, line, word), DescribeVarKind(v), KindOf(v));
         }
-        var mi = m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase));
+        var mi = m.FindMethod(word);
         if (mi != null) return Item(m, mi.StartLine, ColOf(m, mi.StartLine, word), mi.IsFunction ? "функция" : "процедура", CandidateKind.Method);
         return null;
     }
@@ -199,13 +199,13 @@ internal static class Navigation
         if (newName == word) return (null, "Имя не изменилось");
         var method = m.MethodAt(caretLine);
         var v = m.FindVar(word, method);
-        var mi = v == null ? m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase)) : null;
+        var mi = v == null ? m.FindMethod(word) : null;
         bool sameName = newName.Equals(word, StringComparison.OrdinalIgnoreCase); // only the case changes
         if (!sameName)
         {
             if (v is { Method: { } vm } && vm.Vars.ContainsKey(newName) || v != null && m.ModuleVars.ContainsKey(newName) && v.Method == null)
                 return (null, $"«{newName}» уже есть в этой области");
-            if (m.Methods.Any(x => x.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)) && (mi != null || v?.Method == null))
+            if (m.FindMethod(newName) != null && (mi != null || v?.Method == null))
                 return (null, $"Метод «{newName}» уже есть в модуле");
             if (v is { Method: { } owner } && m.FindVar(newName, owner) is { } clash && clash.Method == null)
                 return (null, $"«{newName}» — переменная модуля: локальная перекроет её");
@@ -283,7 +283,7 @@ internal static class Navigation
     public static int RenameCount(ModuleModel m, int? caretLine, string word)
     {
         var v = m.FindVar(word, m.MethodAt(caretLine));
-        var mi = v == null ? m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase)) : null;
+        var mi = v == null ? m.FindMethod(word) : null;
         return RenameHits(m, caretLine, word, v, mi).Count;
     }
 

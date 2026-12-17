@@ -64,7 +64,7 @@ internal static class SignatureHelp
             var name = segs[^1].Name;
             if (segs.Count == 1)
             {
-                var mm = model?.Methods.FirstOrDefault(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                var mm = model?.FindMethod(name);
                 if (mm != null) info = FromMethod(mm, commas);
                 else if (BslLibrary.Globals.TryGetValue(name, out var g) && g.IsMethod) info = FromBuiltin(g, "");
             }
