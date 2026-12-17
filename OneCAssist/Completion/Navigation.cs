@@ -109,8 +109,10 @@ internal static class Navigation
                 }
                 if (member != afterDot || AfterNew(code, col)) continue;
                 bool isDef = def != null && def.Line == li && def.Col == col;
-                if (!isDef && (v != null || callsOnly) && FollowedByCall(m, li, col + word.Length) != callsOnly) continue;
                 var owner = m.MethodAt(li);
+                // Event subscription statements reference local methods without parentheses.
+                if (!isDef && (v != null || callsOnly) && FollowedByCall(m, li, col + word.Length) != callsOnly &&
+                    (v != null || def == null || m.FindVar(word, owner) != null)) continue;
                 // A parameter or explicit local can shadow the module variable in another method.
                 if (v is { Method: null } && owner != null && m.FindVar(word, owner) != v) continue;
                 string where = isDef ? "объявление" : owner != null ? owner.Name : "модуль";
@@ -118,6 +120,9 @@ internal static class Navigation
             }
         return res;
     }
+
+    internal static bool ValidPrefix(ModuleModel model, string prefix, string tail) =>
+        prefix.EndsWith(tail, StringComparison.Ordinal) && model.Text.StartsWith(prefix, StringComparison.Ordinal);
 
     private static bool CallAt(ModuleModel model, int? line, int? column, string word)
     {

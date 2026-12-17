@@ -16,6 +16,16 @@ internal static partial class SelfTest
               Navigation.Usages(calls, 1, "Строка", false, 18) is [{ Line: 0 }, { Line: 1, Col: 16 }],
             "Поиск использований различает вызов и переменную в одной строке");
         Check(!Navigation.Occurrences("Тест", "").Any(), "Пустое имя не даёт совпадений");
+        var handlers = new ModuleModel("Процедура Реакция()\nКонецПроцедуры\nПроцедура Старт()\nДобавитьОбработчик Источник.Событие, Реакция;\nУдалитьОбработчик Источник.Событие, Реакция;\nКонецПроцедуры");
+        Check(Navigation.Usages(handlers, 0, "Реакция", false, 12).Select(u => u.Line).SequenceEqual([0, 3, 4]),
+            "Поиск метода из заголовка сохраняет ссылки на обработчики без скобок");
+        string prefix = "Процедура Тест(Строка)\n" + new string(' ', 420) + "А = Ст";
+        var wide = new ModuleModel(prefix + "рока(1);\nКонецПроцедуры");
+        string tail = prefix[^EditorReader.TailLength..];
+        Check(Navigation.ValidPrefix(wide, prefix, tail) && !Navigation.ValidPrefix(wide, prefix, tail + "и") &&
+              !Navigation.ValidPrefix(wide, "Х" + prefix, tail) && wide.LocateCaretLine(prefix, true) == 1 &&
+              Navigation.Definition(wide, 1, "Строка", false, 426) == null,
+            "Длинная строка: проверка полного префикса, положения вызова и устаревшего текста");
         var index = new ModuleModel("// начало\nПроцедура Тест()\nКонецПроцедуры\n\nПроцедура тест()\nА = 1;\nПроцедура Вторая()\n");
         Check(index.FindMethod("ТЕСТ") == index.Methods[0] && index.FindMethod("НетМетода") == null &&
               index.MethodAt(null) == null && Enumerable.Range(-1, index.LineCount + 2).All(line =>

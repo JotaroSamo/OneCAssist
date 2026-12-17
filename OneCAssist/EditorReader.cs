@@ -303,6 +303,15 @@ internal static class EditorReader
         return i;
     }
 
+    internal static string? ReadPrefix(EditorSnapshot snap)
+    {
+        var selection = snap.Pattern.GetSelection();
+        if (selection.Length != 1) return null;
+        var prefix = snap.Pattern.DocumentRange.Clone();
+        prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selection[0], TextPatternRangeEndpoint.Start);
+        return prefix.GetText(-1);
+    }
+
     public static string FullText(TextPattern tp)
     {
         try { return tp.DocumentRange.GetText(-1); }
