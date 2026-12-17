@@ -1,5 +1,6 @@
-$ErrorActionPreference = 'Stop'
-Set-Location (Split-Path $PSScriptRoot -Parent)
+﻿$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
 $version = ([xml](Get-Content OneCAssist/OneCAssist.csproj -Encoding UTF8 -Raw)).Project.PropertyGroup.Version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid project version' }
 if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and project version differ' }
@@ -23,7 +24,7 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_REF_TYPE -ne 'tag') { return
 $notes = Get-Content CHANGELOG.md -Encoding UTF8 -Raw
 $match = [regex]::Match($notes, "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.+?)(?=^## |\z)")
 if (!$match.Success) { throw "Missing changelog for $version" }
-$dest = New-Item -ItemType Directory -Force publish/release
+$dest = New-Item -ItemType Directory -Force "publish/$version/release"
 $match.Groups[1].Value.Trim() | Set-Content (Join-Path $dest notes.md) -Encoding UTF8
 $files = foreach ($mode in 'sc','fd') {
     $extra = if ($mode -eq 'sc') {
