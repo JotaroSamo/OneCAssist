@@ -34,6 +34,13 @@ internal static partial class SelfTest
         Expect(e, "", "Документы.Поставка.СоздатьДокумент().Це", "Цена");
         NotExpect(e, "", "Документы.Заказ.СоздатьДокумент().Це", "Цена");
         Expect(e, "", "Перечисления.Сос", "Состояния");
+        var detailed = new List<LiveCatalog.Row>(rows);
+        detailed[12] = new("Табличные части", true, true);
+        detailed.Insert(13, new("СтрокиПоставки", false, true));
+        detailed.Insert(14, new("Формы", false, true));
+        e.Live = LiveCatalog.Parse(detailed);
+        Expect(e, "", "Документы.Поставка.СоздатьДокумент().Стр", "СтрокиПоставки");
+        NotExpect(e, "", "Документы.Заказ.СоздатьДокумент().Стр", "СтрокиПоставки");
         rows.RemoveRange(14, 3);
         rows[5] = new("Документы", false, true);
         Check(LiveCatalog.Parse(rows).Count == 1, "дерево 1С: скрытые объекты не переносятся");

@@ -12,19 +12,26 @@ internal sealed class LiveCatalog
     internal readonly record struct Row(string Name, bool Expanded, bool Branch);
     private readonly Dictionary<string, List<string>> _groups = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> _fields = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string>> _tables = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<(string path, string name, string kind)> Children =>
+        _fields.SelectMany(p => p.Value.Select(n => (p.Key, n, "Реквизит")))
+            .Concat(_tables.SelectMany(p => p.Value.Select(n => (p.Key, n, "Табличная часть"))));
     internal bool SameAs(LiveCatalog? previous) => previous != null &&
-        Equal(_groups, previous._groups) && Equal(_fields, previous._fields);
+        Equal(_groups, previous._groups) && Equal(_fields, previous._fields) && Equal(_tables, previous._tables);
 
     private static bool Equal(Dictionary<string, List<string>> left, Dictionary<string, List<string>> right) =>
         left.Count == right.Count && left.All(p => right.TryGetValue(p.Key, out var names) && p.Value.SequenceEqual(names));
 
     internal IEnumerable<string> Attributes(string path)
     {
-        if (_fields.Count == 0) return Array.Empty<string>();
+        if (_fields.Count == 0 && _tables.Count == 0) return Array.Empty<string>();
         var parts = path.ToLowerInvariant().Split('.');
         bool known = parts is ["документы", _, "создатьдокумент()" or "найтипономеру()" or "получитьссылку()"] or
             ["справочники", _, "создатьэлемент()" or "найтипокоду()" or "найтипонаименованию()" or "получитьссылку()"];
-        return known && _fields.TryGetValue(parts[0] + "." + parts[1], out var fields) ? fields : Array.Empty<string>();
+        if (!known) return Array.Empty<string>();
+        string owner = parts[0] + "." + parts[1];
+        return (_fields.GetValueOrDefault(owner) ?? Enumerable.Empty<string>())
+            .Concat(_tables.GetValueOrDefault(owner) ?? Enumerable.Empty<string>());
     }
     internal int Count => _groups.Values.Sum(names => names.Count);
     internal IEnumerable<(string group, string name)> Objects =>
@@ -85,15 +92,25 @@ internal sealed class LiveCatalog
                 names.Add(row.Name);
                 if (!row.Expanded) continue;
                 // Only consume an unambiguous, fully bounded attributes section.
-                if (section is "Справочники" or "Документы" && i + 2 < stop &&
-                    rows[i + 1] is { Name: "Реквизиты", Expanded: true })
+                if (section is "Справочники" or "Документы" && i + 2 < stop && rows[i + 1].Name == "Реквизиты")
                 {
                     int j = i + 2;
                     var fields = new List<string>();
-                    while (j < stop && !rows[j].Branch && Identifier(rows[j].Name))
-                        fields.Add(rows[j++].Name);
-                    if (fields.Count > 0 && j < stop && rows[j].Name == "Табличные части")
-                        catalog._fields[manager + "." + row.Name] = fields;
+                    if (rows[i + 1].Expanded)
+                        while (j < stop && !rows[j].Branch && Identifier(rows[j].Name))
+                            fields.Add(rows[j++].Name);
+                    if (j >= stop || rows[j].Name != "Табличные части") break;
+                    string path = manager + "." + row.Name;
+                    if (fields.Count > 0) catalog._fields[path] = fields;
+                    if (!rows[j++].Expanded) break;
+                    var tables = new List<string>();
+                    while (j < stop && rows[j].Name != "Формы" && rows[j].Branch && Identifier(rows[j].Name))
+                    {
+                        tables.Add(rows[j].Name);
+                        if (rows[j++].Expanded) break;
+                    }
+                    if (tables.Count > 0 && j < stop && (rows[j].Name == "Формы" || rows[j - 1].Expanded))
+                        catalog._tables[path] = tables;
                 }
                 break;
             }

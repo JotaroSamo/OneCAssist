@@ -40,6 +40,10 @@ internal sealed class Settings
     public bool AutoSemicolon { get; set; }
     public bool AutoPairs { get; set; }
     public bool AutoBlocks { get; set; }
+    public bool LineShortcuts { get; set; }
+    public bool ExtractShortcuts { get; set; } = true;
+    public bool ParameterHints { get; set; } = true;
+    public bool CheckUpdates { get; set; }
     public bool ShowTypeHints { get; set; } = true;
     public bool UnderlineErrors { get; set; } = true;
     public bool UnusedLocals { get; set; } = true;

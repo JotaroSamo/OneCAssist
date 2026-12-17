@@ -15,6 +15,7 @@ internal static class Preview
     public static int Run(string dir)
     {
         Directory.CreateDirectory(dir);
+        Assistant.PreviewSettings(dir);
         var model = new ModuleModel(SelfTest.Module);
         var engine = new CompletionEngine();
         engine.SetModel(model);
@@ -119,6 +120,9 @@ internal static class Preview
             m.Header("OneCAssist " + Program.Version, () => "● Активен · проблем в модуле: 2");
             var root = m.Strip.Items;
             m.Toggle(root, "Подсказки включены", () => on, _ => { }, "двойной клик");
+            m.Action(root, "Настройки…", () => { });
+            m.Action(root, "Проверить обновления", () => { });
+            m.Action(root, "Страница релизов", () => { });
             m.Separator(root);
             m.Sub(root, "Внешний вид");
             var compl = m.Sub(root, "Автодополнение");

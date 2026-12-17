@@ -20,7 +20,8 @@ namespace OneCAssist;
 internal sealed partial class Assistant : ApplicationContext
 {
     private sealed record RefreshResult(int Seq, bool Open, Rectangle Caret, List<Suggestion> Items,
-        string Prefix, int CharWidth, SignatureInfo? Signature, DocumentId Document = default);
+        string Prefix, int CharWidth, SignatureInfo? Signature, DocumentId Document = default,
+        string? Parameter = null, Rectangle ArgumentAnchor = default);
 
     private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees, Symbols }
     private readonly List<(int line, int col)> _forward = new();
@@ -36,6 +37,7 @@ internal sealed partial class Assistant : ApplicationContext
     private readonly PopupForm _popup = new();
     private readonly DocForm _doc = new();
     private readonly SignatureForm _sig = new();
+    private readonly ParameterForm _parameter = new();
     private readonly PopupForm _nav = new();   // navigation list: structure, usages, problems (UI thread)
     private List<NavItem> _navItems = new();
     private string _navTitle = "", _navFilter = "";
@@ -132,6 +134,7 @@ internal sealed partial class Assistant : ApplicationContext
 
         _stateTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _stateTimer.Tick += (_, _) => UpdateTrayState();
+        _stateTimer.Tick += (_, _) => ScheduleUpdateCheck();
         _stateTimer.Start();
 
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "uia-worker" }; // MTA by default
@@ -149,6 +152,9 @@ internal sealed partial class Assistant : ApplicationContext
         m.Header("OneCAssist " + Program.Version, StatusText);
         var root = m.Strip.Items;
         m.Toggle(root, "Подсказки включены", () => _settings.Enabled, _ => ToggleEnabled(), "двойной клик");
+        m.Action(root, "Настройки…", OpenSettings);
+        m.Action(root, "Проверить обновления", () => ScheduleUpdateCheck(true));
+        m.Action(root, "Страница релизов", OpenReleases);
         m.Separator(root);
 
         var look = m.Sub(root, "Внешний вид").DropDownItems;
@@ -319,6 +325,8 @@ internal sealed partial class Assistant : ApplicationContext
         _engine.UseSnippets = _settings.Snippets;
         _doc.ApplyStyle(theme, _fonts);
         _sig.ApplyStyle(theme, _fonts);
+        _parameter.ApplyStyle(theme, _fonts);
+        if (_parameter.Visible) _parameter.Hide();
         _nav.Rows = Math.Clamp(_settings.ListRows + 4, 8, 20);
         _nav.ShowFooter = true;
         _nav.ApplyStyle(theme, _fonts);
@@ -355,6 +363,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private bool OnKeyDown(Keys vk)
     {
+        if (_parameter.Visible && !IsModifier(vk)) _parameter.Hide();
         if (vk is not (Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)) _shiftTaps.Reset();
         if (!_settings.Enabled) return false;
         if (!EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return false; }
@@ -426,6 +435,13 @@ internal sealed partial class Assistant : ApplicationContext
             return true;
         }
         bool altGr = Native.IsDown(Native.VK_RMENU); // AltGr arrives as Ctrl+Alt: it types ґ, ę, € on some layouts
+        if (!altGr && HandleEditKey(vk, ctrl, alt, shift, win)) return true;
+        if (ctrl && alt && shift && !win && !altGr && vk == Keys.E)
+        {
+            HideAll();
+            QueueWorker(PreviewQuality);
+            return true;
+        }
         if (ctrl && alt && !shift && !win && !altGr)
         {
             Command? cmd = CommandKey(vk);
@@ -467,7 +483,7 @@ internal sealed partial class Assistant : ApplicationContext
         if (vk is Keys.Left or Keys.Right or Keys.Home or Keys.End)
         {
             HidePopup();
-            if (_sig.Visible) Request(open: false); // the caret may still be inside the call
+            if (_sig.Visible || _settings.ParameterHints) Request(open: false);
             return false;
         }
 
@@ -490,6 +506,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void OnMouse(Point p, bool wheel)
     {
+        if (_parameter.Visible) _parameter.Hide();
         _shiftTaps.Reset();
         if (!wheel) { Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
         _caretCheck = true; // a click moves the caret
@@ -520,6 +537,7 @@ internal sealed partial class Assistant : ApplicationContext
         HideHint();
         _peekOpen = false;
         if (_sig.Visible) _sig.Hide();
+        if (_parameter.Visible) _parameter.Hide();
     }
 
     // ------------------------------------------------------------------ navigation list (UI thread)
@@ -527,6 +545,7 @@ internal sealed partial class Assistant : ApplicationContext
     /// <summary>Keys while the navigation list is open: arrows move, letters filter, Enter jumps, Esc closes.</summary>
     private bool HandleNavKey(Keys vk, bool ctrl, bool alt, bool win, bool shift)
     {
+        if (_batch != null) return HandleBatchKey(vk, ctrl, alt, win);
         if (IsModifier(vk)) return false;
         if (_previewPlan != null)
         {
@@ -595,6 +614,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void HideNav()
     {
+        _batch = null;
         _search = null;
         Interlocked.Increment(ref _filterGen);
         if (_nav.Visible) _nav.Hide();
@@ -704,6 +724,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void ShowNav(int seq, string title, List<NavItem> items, Rectangle caret, int select = 0, DocumentId document = default, SearchSession? search = null)
     {
         if (seq != Volatile.Read(ref _seq)) return;
+        _batch = null;
         if (!_settings.Enabled || !EditorReader.IsConfiguratorForeground(out _) || caret.IsEmpty) return;
         HidePopup();
         HideHint();
@@ -766,6 +787,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void NavAccept(Suggestion s)
     {
         if (!_nav.Visible || !ReferenceEquals(_nav.Selected, s)) return;
+        if (_batch != null) return;
         if (_previewPlan != null) { ToggleRename(s.Candidate.Index); return; }
         if (_renaming) return;
         if (_search != null && _shownFilter != _navFilter) return;
@@ -827,6 +849,9 @@ internal sealed partial class Assistant : ApplicationContext
         // parameter info
         if (_settings.ShowSignature && r.Signature != null && !r.Caret.IsEmpty) _sig.ShowAbove(r.Caret, r.Signature);
         else if (_sig.Visible) _sig.Hide();
+        if (_settings.ParameterHints && r.Parameter != null && !r.ArgumentAnchor.IsEmpty)
+            _parameter.ShowAt(r.ArgumentAnchor, r.Parameter);
+        else if (_parameter.Visible) _parameter.Hide();
 
         // completion list
         if (r.Items.Count == 0 || r.Caret.IsEmpty) { HidePopup(); return; }
@@ -977,10 +1002,12 @@ internal sealed partial class Assistant : ApplicationContext
             Log.Debug($"список 1С после точки: вариантов {items.Count}, редактор активен={restored}");
             if (!restored) return;
         }
-        var sig = _settings.ShowSignature ? _engine.Signature(snap.Before, atStart) : null;
+        var sig = _settings.ShowSignature || _settings.ParameterHints ? _engine.Signature(snap.Before, atStart) : null;
         Log.Debug($"prefix='{ctx.Prefix}' dot={ctx.AfterDot} new={ctx.AfterNew} str={ctx.InStringOrComment} -> {items.Count}" +
                   $"{(sig != null ? $" sig={sig.Sig.Name}#{sig.Active}" : "")} [read {tRead} ms, model {tIndex - tRead} ms, total {sw.ElapsedMilliseconds} ms]");
-        Post(new RefreshResult(seq, open, snap.CaretRect, items, ctx.Prefix, snap.CharWidth, sig, snap.Document));
+        var parameter = snap.Collapsed && _settings.ParameterHints ? ParameterForm.Label(sig, snap.After) : null;
+        var anchor = parameter == null ? Rectangle.Empty : EditorReader.ArgumentLabelAnchor(snap);
+        Post(new RefreshResult(seq, open, snap.CaretRect, items, ctx.Prefix, snap.CharWidth, sig, snap.Document, parameter, anchor));
     }
 
     internal static ModuleModel ModelFor(ModuleModel? previous, DocumentId owner, DocumentId current, string text)
@@ -1127,6 +1154,11 @@ internal sealed partial class Assistant : ApplicationContext
                     {
                         var doc = new DocInfo { Title = src.title, Subtitle = src.location + " · любая клавиша закрывает", Code = src.code };
                         PostUi(() => ShowPeek(seq, doc, caret));
+                        return;
+                    }
+                    if (md != null && RelatedObject(model, md, line, snap.Before, word) is { } related)
+                    {
+                        OpenRelated(related, md, snap, seq);
                         return;
                     }
                     Message(seq, "Перейти к определению", md == null
@@ -1790,7 +1822,7 @@ internal sealed partial class Assistant : ApplicationContext
             }
             DoRefresh(s2, open: true, forced: false);
         }
-        else if (insert.EndsWith('(') && _settings.ShowSignature)
+        else if (insert.EndsWith('(') && (_settings.ShowSignature || _settings.ParameterHints))
         {
             // show parameter info right away for the call we just opened
             Thread.Sleep(40);
@@ -1908,6 +1940,7 @@ internal sealed partial class Assistant : ApplicationContext
         _popup.Dispose();
         _doc.Dispose();
         _sig.Dispose();
+        _parameter.Dispose();
         _nav.Dispose();
         _hint.Dispose();
         _menu?.Dispose();

@@ -612,6 +612,13 @@ internal sealed class MetadataIndex
     /// Source of a method of another module, for a peek: "ОбщийМодуль.Метод" (chain = [module]) or
     /// "Справочники.Номенклатура.Метод" (chain = [collection, object], manager module). Null if not in the dump.
     /// </summary>
+    internal MdObject? ObjectByType(string? type)
+    {
+        if (type?.Split('.') is not [var prefix, var name]) return null;
+        var kind = Kinds.FirstOrDefault(k => k.Manager == prefix || k.Ref == prefix || k.Obj == prefix);
+        return kind != null ? Config.Find(kind.Kind, name) : null;
+    }
+
     internal ModuleOwner? ResolveModule(IReadOnlyList<string> chain)
     {
         if (chain.Count == 1 && Config.Find(MdKind.CommonModule, chain[0]) is { } cm)
