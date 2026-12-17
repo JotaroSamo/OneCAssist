@@ -33,6 +33,7 @@ internal static class Navigation
     /// <summary>Whole-word occurrences of <paramref name="word"/> in code (not in strings or comments) of a line.</summary>
     public static IEnumerable<(int col, bool afterDot)> Occurrences(string code, string word)
     {
+        if (word.Length == 0) yield break;
         int i = 0;
         while ((i = code.IndexOf(word, i, StringComparison.OrdinalIgnoreCase)) >= 0)
         {
@@ -49,11 +50,11 @@ internal static class Navigation
     }
 
     /// <summary>Where the identifier is declared: variable, parameter or method of this module; null if not here.</summary>
-    public static NavItem? Definition(ModuleModel m, int? caretLine, string word, bool afterDot)
+    public static NavItem? Definition(ModuleModel m, int? caretLine, string word, bool afterDot, int? caretCol = null)
     {
         if (word.Length == 0 || afterDot) return null;
         var method = m.MethodAt(caretLine);
-        if (m.FindVar(word, method) is { } v)
+        if (m.FindVar(word, method) is { } v && !CallAt(m, caretLine, caretCol, word))
         {
             int line = v.Kind == VarKind.Param ? v.Method!.StartLine : v.Line;
             if (v.Kind == VarKind.Param)
@@ -79,15 +80,16 @@ internal static class Navigation
     }
 
     /// <summary>All uses of the identifier: a local variable within its method, anything else in the whole module.</summary>
-    public static List<NavItem> Usages(ModuleModel m, int? caretLine, string word, bool afterDot)
+    public static List<NavItem> Usages(ModuleModel m, int? caretLine, string word, bool afterDot, int? caretCol = null)
     {
         var res = new List<NavItem>();
         if (word.Length == 0) return res;
         var method = m.MethodAt(caretLine);
         int from = 0, to = m.LineCount - 1;
-        var v = afterDot ? null : m.FindVar(word, method);
+        bool callsOnly = !afterDot && CallAt(m, caretLine, caretCol, word);
+        var v = afterDot || callsOnly ? null : m.FindVar(word, method);
         if (v is { Method: { } vm }) { from = vm.StartLine; to = vm.EndLine; }
-        var def = Definition(m, caretLine, word, afterDot);
+        var def = Definition(m, caretLine, word, afterDot, caretCol);
         for (int li = from; li <= to; li++)
             foreach (var (col, dot) in Occurrences(m.CodeLine(li), word))
             {
@@ -107,7 +109,7 @@ internal static class Navigation
                 }
                 if (member != afterDot || AfterNew(code, col)) continue;
                 bool isDef = def != null && def.Line == li && def.Col == col;
-                if (v != null && !isDef && FollowedByCall(m, li, col + word.Length)) continue;
+                if (!isDef && (v != null || callsOnly) && FollowedByCall(m, li, col + word.Length) != callsOnly) continue;
                 var owner = m.MethodAt(li);
                 // A parameter or explicit local can shadow the module variable in another method.
                 if (v is { Method: null } && owner != null && m.FindVar(word, owner) != v) continue;
@@ -115,6 +117,14 @@ internal static class Navigation
                 res.Add(Item(m, li, col, where, isDef ? CandidateKind.Keyword : afterDot ? CandidateKind.Field : CandidateKind.Local));
             }
         return res;
+    }
+
+    private static bool CallAt(ModuleModel model, int? line, int? column, string word)
+    {
+        if (line is not int li || column is not int pos) return false;
+        foreach (var (col, _) in Occurrences(model.CodeLine(li), word))
+            if (pos >= col && pos <= col + word.Length) return FollowedByCall(model, li, col + word.Length);
+        return false;
     }
 
     // CodeLine removes comments. An opening parenthesis can follow on another line.

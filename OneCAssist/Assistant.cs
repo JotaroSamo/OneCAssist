@@ -1166,7 +1166,7 @@ internal sealed partial class Assistant : ApplicationContext
                         : $"«{word}»: код не найден в выгрузке (смотрю общие модули и модули менеджеров)", caret);
                     return;
                 }
-                var def = Navigation.Definition(model, line, word, afterDot);
+                var def = Navigation.Definition(model, line, word, afterDot, CaretCol(snap.Before));
                 if (def == null) { Message(seq, "Перейти к определению", $"«{word}» не объявлено в этом модуле", caret); return; }
                 GoTo(def, seq, snap.Document);
                 return;
@@ -1227,9 +1227,11 @@ internal sealed partial class Assistant : ApplicationContext
 
             case Command.Usages:
                 if (word.Length == 0) { Message(seq, "Использования", "Поставьте курсор на имя", caret); return; }
-                var uses = Navigation.Usages(model, line, word, afterDot);
+                int usageCol = CaretCol(snap.Before);
+                var uses = Navigation.Usages(model, line, word, afterDot, usageCol);
                 if (uses.Count == 0) { Message(seq, "Использования", $"«{word}» в коде модуля не используется", caret); return; }
-                int cur = Math.Max(0, uses.FindIndex(u => u.Line == line));
+                int cur = uses.FindIndex(u => u.Line == line && u.Col <= usageCol && usageCol <= u.Col + word.Length);
+                if (cur < 0) cur = Math.Max(0, uses.FindIndex(u => u.Line == line));
                 PostUi(() => ShowNav(seq, $"Использования «{word}»: {uses.Count}", uses, caret, cur, snap.Document));
                 return;
 
