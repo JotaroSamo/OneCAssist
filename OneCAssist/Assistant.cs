@@ -187,6 +187,10 @@ internal sealed partial class Assistant : ApplicationContext
 
         m.Separator(compl);
         m.Toggle(compl, "Проблема строки над курсором", () => _settings.ShowProblemHint, v => { _settings.ShowProblemHint = v; if (!v) HideHint(); Changed(); }, "Alt+Enter");
+        var typing = m.Sub(root, "Автовставка").DropDownItems;
+        m.Toggle(typing, "Точка с запятой при переходе на новую строку", () => _settings.AutoSemicolon, v => { _settings.AutoSemicolon = v; Changed(); });
+        m.Toggle(typing, "Парные скобки и кавычки", () => _settings.AutoPairs, v => { _settings.AutoPairs = v; Changed(); });
+        m.Toggle(typing, "Закрывать блоки по Enter", () => _settings.AutoBlocks, v => { _settings.AutoBlocks = v; Changed(); });
 
         var fmt = m.Sub(root, "Форматирование кода").DropDownItems;
         m.Info(fmt, () => "Метод под курсором или выделение", "Ctrl+Alt+F");
@@ -480,7 +484,7 @@ internal sealed partial class Assistant : ApplicationContext
         if (IsModifier(vk)) return false;
         if (ctrl || alt || win) { HideAll(); return false; }       // 1C shortcuts: leave them alone
         if (vk == Keys.Back) { Request(open: false); return false; } // update list / parameter info, don't open
-        if (IsCharKey(vk)) { Request(open: true); return false; }
+        if (IsCharKey(vk)) { Request(open: true); ObserveTyping(vk, shift); return false; }
         if (vk is Keys.Left or Keys.Right or Keys.Home or Keys.End)
         {
             HidePopup();
@@ -489,6 +493,7 @@ internal sealed partial class Assistant : ApplicationContext
         }
 
         HideAll(); // Up/Down without list, Enter, Delete, F-keys...
+        if (plain && vk == Keys.Return) ObserveTyping(vk, false);
         return false;
     }
 
@@ -958,6 +963,7 @@ internal sealed partial class Assistant : ApplicationContext
             if (!Fresh(seq) || (native == null && NativeCompletion.IsPopup(out _, out _, out _))) return;
         }
         if (snap == null) { Post(new RefreshResult(seq, open, Rectangle.Empty, new List<Suggestion>(), "", 0, null)); return; }
+        if (native == null && TryTyping(seq, snap)) return;
         long tRead = sw.ElapsedMilliseconds;
 
         _dirty = true;
@@ -1024,6 +1030,7 @@ internal sealed partial class Assistant : ApplicationContext
                 if (EditorReader.Read() is not { } snap) return;
                 var sw = Stopwatch.StartNew();
                 Reindex(snap);
+                RememberTyping(snap);
                 _keyTicksIndexed = last;
                 Log.Debug($"фоновая переиндексация: {sw.ElapsedMilliseconds} мс");
             }
@@ -1870,7 +1877,7 @@ internal sealed partial class Assistant : ApplicationContext
         expected.Matches(actual) && started == current && collapsed;
 
     /// <summary>Ends template mode and replays the keys the user typed meanwhile, in order.</summary>
-    private void FinishExpansion(DocumentId document)
+    private void FinishExpansion(DocumentId document, Func<EditorSnapshot, bool>? replayAt = null)
     {
         List<(Keys vk, bool shift)> keys;
         lock (_typeAhead) { _expanding = false; keys = new List<(Keys, bool)>(_typeAhead); _typeAhead.Clear(); }
@@ -1879,7 +1886,13 @@ internal sealed partial class Assistant : ApplicationContext
         var current = EditorReader.Read();
         if (current == null || !MayReplay(document, current.Document, _expansionSeq,
                 Volatile.Read(ref _seq), current.Collapsed)) return;
-        TextInserter.ReplayKeys(keys);
+        if (replayAt != null && !replayAt(current))
+        {
+            Log.Write($"Автовставка: позиция курсора не подтверждена, пропущено нажатий: {keys.Count}");
+            PostUi(() => _tray.ShowBalloonTip(3500, "OneCAssist", "Проверьте строку после автовставки. Позиция курсора изменилась, повтор ввода отменён.", ToolTipIcon.Warning));
+            return;
+        }
+        if (Fresh(_expansionSeq) && ReadyToType(document, 1)) TextInserter.ReplayKeys(keys);
     }
 
     protected override void ExitThreadCore()
