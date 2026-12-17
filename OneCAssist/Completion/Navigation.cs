@@ -107,11 +107,25 @@ internal static class Navigation
                 }
                 if (member != afterDot || AfterNew(code, col)) continue;
                 bool isDef = def != null && def.Line == li && def.Col == col;
+                if (v != null && !isDef && FollowedByCall(m, li, col + word.Length)) continue;
                 var owner = m.MethodAt(li);
+                // A parameter or explicit local can shadow the module variable in another method.
+                if (v is { Method: null } && owner != null && m.FindVar(word, owner) != v) continue;
                 string where = isDef ? "объявление" : owner != null ? owner.Name : "модуль";
                 res.Add(Item(m, li, col, where, isDef ? CandidateKind.Keyword : afterDot ? CandidateKind.Field : CandidateKind.Local));
             }
         return res;
+    }
+
+    // CodeLine removes comments. An opening parenthesis can follow on another line.
+    private static bool FollowedByCall(ModuleModel model, int line, int end)
+    {
+        for (; line < model.LineCount; line++, end = 0)
+        {
+            var tail = model.CodeLine(line).AsSpan(end).TrimStart();
+            if (!tail.IsEmpty) return tail[0] == '(';
+        }
+        return false;
     }
 
     /// <summary>"Новый Запрос": the type name, not the variable Запрос.</summary>
@@ -249,8 +263,10 @@ internal static class Navigation
                 starts[li] = code.Length;
                 code.Append(m.CodeLine(li)).Append('\n');
             }
-            foreach (Match match in HandlerArgRx.Matches(code.ToString()))
+            string masked = code.ToString();
+            foreach (Match match in HandlerArgRx.Matches(masked))
             {
+                if (masked.AsSpan(0, match.Index).TrimEnd() is [.., '.']) continue;
                 var name = match.Groups["name"];
                 if (name.Length != word.Length) continue;
                 int li = Array.BinarySearch(starts, name.Index);
