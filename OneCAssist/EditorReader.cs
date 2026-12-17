@@ -9,6 +9,12 @@ using System.Windows.Automation.Text;
 
 namespace OneCAssist;
 
+internal readonly record struct DocumentId(int ProcessId, string RuntimeId)
+{
+    internal bool Valid => ProcessId > 0 && !string.IsNullOrEmpty(RuntimeId);
+    internal bool Matches(DocumentId other) => Valid && this == other;
+}
+
 /// <summary>What we know about the editor at the caret.</summary>
 internal sealed record EditorSnapshot(
     string Before,         // up to TailLength chars before the caret
@@ -16,7 +22,7 @@ internal sealed record EditorSnapshot(
     Rectangle CaretRect,   // screen pixels (physical), Empty if unknown
     int CharWidth,         // width of the letter before the caret (monospace editor font), 0 if unknown
     TextPattern Pattern,
-    int ProcessId);
+    int ProcessId, DocumentId Document, bool Collapsed);
 
 /// <summary>
 /// Reads the 1C Configurator module editor through UI Automation.
@@ -26,6 +32,59 @@ internal sealed record EditorSnapshot(
 internal static class EditorReader
 {
     public const int TailLength = 400, AfterLength = 80;
+
+    internal sealed record OpenModule(DocumentId Id, string Text, AutomationElement Editor);
+
+    internal static System.Collections.Generic.List<OpenModule> OpenModules(DocumentId source, Func<bool> fresh)
+    {
+        var result = new System.Collections.Generic.List<OpenModule>();
+        var hwnd = Native.GetForegroundWindow();
+        if (!fresh() || !IsFocused(source) || Native.GetForegroundWindow() != hwnd) return result;
+        try
+        {
+            var docs = AutomationElement.FromHandle(hwnd).FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
+            foreach (AutomationElement editor in docs)
+            {
+                if (!fresh() || Native.GetForegroundWindow() != hwnd) break;
+                try
+                {
+                    if (editor.Current.ProcessId != source.ProcessId ||
+                        !editor.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) continue;
+                    var id = new DocumentId(source.ProcessId, string.Join(".", editor.GetRuntimeId()));
+                    if (id.Valid) result.Add(new(id, ((TextPattern)pattern).DocumentRange.GetText(-1), editor));
+                }
+                catch (Exception ex) { Log.Debug($"Пропуск редактора: {ex.Message}"); }
+            }
+        }
+        catch (Exception ex) { Log.Debug($"Список редакторов: {ex.Message}"); }
+        return result;
+    }
+
+    internal static bool TryJump(DocumentId source, OpenModule target, int line, Func<bool> fresh)
+    {
+        try
+        {
+            if (!fresh() || !IsFocused(source) || target.Id.ProcessId != source.ProcessId ||
+                !target.Editor.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) ||
+                ((TextPattern)pattern).DocumentRange.GetText(-1) != target.Text) return false;
+            if (!source.Matches(target.Id))
+            {
+                if (!fresh() || !IsFocused(source)) return false;
+                target.Editor.SetFocus();
+            }
+            for (int i = 0; i < 6 && fresh(); i++)
+            {
+                if (Read() is { } current && target.Id.Matches(current.Document))
+                    return current.Pattern.DocumentRange.GetText(-1) == target.Text && fresh() &&
+                        IsFocused(target.Id) && Select(current.Pattern, line, 0, line, 0, null,
+                            () => fresh() && IsFocused(target.Id), target.Text);
+                System.Threading.Thread.Sleep(15);
+            }
+        }
+        catch (Exception ex) { Log.Debug($"Переход между редакторами: {ex.Message}"); }
+        return false;
+    }
 
     // pid -> (process name, when cached). Used from the hook, the timer and the worker: must be thread-safe.
     // Entries expire so a reused PID is re-checked.
@@ -80,32 +139,41 @@ internal static class EditorReader
     }
 
     /// <summary>The module editor that has keyboard focus, or null.</summary>
-    public static TextPattern? FocusedEditor(uint pid)
+    private static TextPattern? FocusedEditor(uint pid, out DocumentId id)
     {
+        id = default;
         try
         {
             var el = AutomationElement.FocusedElement;
             if (el == null) return null;
             var cur = el.Current;
             if (cur.ProcessId != pid || cur.ControlType != ControlType.Document) return null;
+            id = new DocumentId((int)pid, string.Join(".", el.GetRuntimeId()));
+            if (!id.Valid) return null;
             return el.TryGetCurrentPattern(TextPattern.Pattern, out var p) ? (TextPattern)p : null;
         }
         catch { return null; } // element gone (module closed), COM errors from UIA
     }
 
+    internal static bool IsFocused(DocumentId document) =>
+        IsConfiguratorForeground(out uint pid) && pid == document.ProcessId &&
+        FocusedEditor(pid, out var current) != null && document.Matches(current);
+
     public static EditorSnapshot? Read()
     {
         if (!IsConfiguratorForeground(out uint pid)) return null;
-        var tp = FocusedEditor(pid);
-        return tp == null ? null : Read(tp, (int)pid);
+        var tp = FocusedEditor(pid, out var document);
+        return tp == null ? null : Read(tp, (int)pid, document);
     }
 
-    public static EditorSnapshot? Read(TextPattern tp, int pid)
+    public static EditorSnapshot? Read(TextPattern tp, int pid, DocumentId document = default)
     {
         try
         {
             var sels = tp.GetSelection();
             if (sels.Length == 0) return null;
+            bool collapsed = sels.Length == 1 && sels[0].CompareEndpoints(TextPatternRangeEndpoint.Start,
+                sels[0], TextPatternRangeEndpoint.End) == 0;
             var caret = sels[0].Clone();
             caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start); // collapse
 
@@ -117,7 +185,7 @@ internal static class EditorReader
             after.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, AfterLength);
             string afterText = after.GetText(AfterLength);
 
-            return new EditorSnapshot(text, afterText, CaretRect(caret), CharWidth(caret), tp, pid);
+            return new EditorSnapshot(text, afterText, CaretRect(caret), CharWidth(caret), tp, pid, document, collapsed);
         }
         catch { return null; } // ElementNotAvailable, COMException, InvalidOperation: UIA across processes
     }
@@ -128,11 +196,13 @@ internal static class EditorReader
     /// UIA may count a CR LF pair as one or two characters: both are tried and the result is checked by reading back.
     /// Returns false if the editor does not support it or the check fails.
     /// </summary>
-    public static bool Select(TextPattern tp, int line1, int col1, int line2, int col2, string? expected)
+    public static bool Select(TextPattern tp, int line1, int col1, int line2, int col2, string? expected,
+        Func<bool>? stillCurrent = null, string? expectedDocument = null)
     {
         try
         {
             string raw = tp.DocumentRange.GetText(-1);
+            if (expectedDocument != null && raw != expectedDocument) return false;
             string norm = raw.Replace("\r\n", "\n").Replace('\r', '\n');
             int ns = NormOffset(norm, line1, col1), ne = NormOffset(norm, line2, col2);
             if (ns < 0 || ne < ns) return false;
@@ -146,11 +216,12 @@ internal static class EditorReader
                 r.MoveEndpointByRange(TextPatternRangeEndpoint.End, r, TextPatternRangeEndpoint.Start);
                 if (e > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, e);
                 if (s > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, s);
+                if (stillCurrent?.Invoke() == false) return false;
                 r.Select();
                 try { r.ScrollIntoView(false); } catch { } // the editor may not scroll by itself on a programmatic selection
-                for (int i = 0; i < 6; i++)
+                for (int i = 0; i <= 6; i++)
                 {
-                    System.Threading.Thread.Sleep(25);
+                    if (i != 0) System.Threading.Thread.Sleep(25);
                     var sel = tp.GetSelection();
                     if (sel.Length == 0) continue;
                     if (expected != null)
@@ -163,6 +234,20 @@ internal static class EditorReader
         }
         catch (Exception ex) { Log.Debug("UIA Select: " + ex.Message); }
         return false;
+    }
+
+    // Two distant blocks may contain identical text. Check the actual start offset too.
+    internal static bool SelectionIs(TextPattern tp, int offset, string expected)
+    {
+        try
+        {
+            var sel = tp.GetSelection();
+            if (sel.Length != 1 || Completion.ModuleModel.Normalize(sel[0].GetText(-1)) != expected) return false;
+            var prefix = tp.DocumentRange.Clone();
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, sel[0], TextPatternRangeEndpoint.Start);
+            return Completion.ModuleModel.Normalize(prefix.GetText(-1)).Length == offset;
+        }
+        catch (Exception ex) { Log.Debug("UIA SelectionIs: " + ex.Message); return false; }
     }
 
     /// <summary>Is the caret (an empty selection) right at (line, col)? Checked by the text on both sides of it.</summary>
@@ -192,7 +277,7 @@ internal static class EditorReader
     }
 
     /// <summary>Offset of (line, col) in normalized text (\n only), or -1.</summary>
-    private static int NormOffset(string norm, int line, int col)
+    internal static int NormOffset(string norm, int line, int col)
     {
         int pos = 0;
         for (int l = 0; l < line; l++)

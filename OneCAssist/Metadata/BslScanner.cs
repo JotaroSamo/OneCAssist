@@ -15,7 +15,7 @@ internal static class BslScanner
     private const int MaxParamsScan = 4000;
 
     private static readonly Regex HeaderRx = new(
-        @"^[ \t]*(?:(?:Асинх|Async)[ \t]+)?(?<kind>Процедура|Функция|Procedure|Function)[ \t]+(?<name>[\p{L}_][\p{L}\p{Nd}_]*)[ \t]*\(", RO);
+        @"^[ \t]*(?:(?<async>Асинх|Async)[ \t]+)?(?<kind>Процедура|Функция|Procedure|Function)[ \t]+(?<name>[\p{L}_][\p{L}\p{Nd}_]*)[ \t]*\(", RO);
     private static readonly Regex ExportRx = new(@"\G\s*(?:Экспорт|Export)(?![\p{L}\p{Nd}_])", RO);
     private static readonly Regex SpacesRx = new(@"\s+", RegexOptions.CultureInvariant);
 
@@ -42,6 +42,7 @@ internal static class BslScanner
             result.Add(new MdMethod
             {
                 Name = m.Groups["name"].Value,
+                Async = m.Groups["async"].Success,
                 IsFunction = m.Groups["kind"].Value.Equals("Функция", StringComparison.OrdinalIgnoreCase)
                           || m.Groups["kind"].Value.Equals("Function", StringComparison.OrdinalIgnoreCase),
                 ParamsText = SpacesRx.Replace(StripComments(rawParams), " ").Trim(),

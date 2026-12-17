@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using OneCAssist.Metadata;
 
 namespace OneCAssist.Completion;
 
@@ -25,6 +26,7 @@ internal sealed class Candidate
     public int MatchFrom;             // > 0: the prefix was already matched at this index of Text (tail of a multi-word phrase)
     public int Bonus;
     public int Count;
+    internal bool NativeOnly;
     public Func<DocInfo>? Doc;
     public Snippets.Snippet? Snippet;  // live template: expanded instead of inserting Text
     public int Index = -1;             // position in the source list (navigation items with equal texts)
@@ -73,6 +75,7 @@ internal sealed class CompletionEngine
     private List<Candidate> _mdCands = new();     // common modules, object/form attributes (metadata)
     private List<Candidate> _snippets = new();
     private MetadataIndex? _md;
+    private readonly Dictionary<string, List<(MdObject Module, MdMethod Method)>> _exports = new(StringComparer.OrdinalIgnoreCase);
 
 
     public bool InsertParens = true;
@@ -80,11 +83,22 @@ internal sealed class CompletionEngine
     public ModuleModel? Model => _model;
     public readonly UsageStats Usage;
     public MetadataIndex? Metadata => _md;
+    internal LiveCatalog? Live { get; set; }
 
     /// <summary>Uses configuration metadata (or none). Worker thread.</summary>
     public void SetMetadata(MetadataIndex? md)
     {
         _md = md;
+        _exports.Clear();
+        if (md != null && md.Config.Objects.TryGetValue(MdKind.CommonModule, out var modules))
+            foreach (var module in modules.Values)
+                foreach (var method in module.ExportMethods)
+                {
+                    if (method.Name.Length < 3) continue;
+                    string key = method.Name[..3];
+                    if (!_exports.TryGetValue(key, out var bucket)) _exports[key] = bucket = new();
+                    bucket.Add((module, method));
+                }
         TypeRegistry.Dynamic = md == null ? null : md.Type;
         // a fresh model: types inferred with the previous metadata are cached inside the old one
         if (_model != null) SetModel(new ModuleModel(_model.Text, _model.LastCaret));
@@ -207,7 +221,7 @@ internal sealed class CompletionEngine
         _mdCands = md;
     }
 
-    private Candidate VarCandidate(VarInfo v, int? caretLine)
+    private Candidate VarCandidate(VarInfo v, int? caretLine, ModuleModel.Flow? flow = null)
     {
         var model = _model!;
         var kind = v.Kind switch
@@ -217,7 +231,8 @@ internal sealed class CompletionEngine
             VarKind.Module => CandidateKind.ModuleVar,
             _ => CandidateKind.Local,
         };
-        string? type = model.TypeOfVar(v)?.Name;
+        var inferred = flow == null ? model.TypeOfVar(v) : flow.TypeOf(v);
+        string? type = inferred?.Name;
         string kindWord = v.Kind switch
         {
             VarKind.Param => "парам.", VarKind.Loop => "цикл", VarKind.Counter => "счётчик", VarKind.Module => "модуль", _ => "",
@@ -229,7 +244,7 @@ internal sealed class CompletionEngine
             Detail = type != null ? ": " + type : kindWord,
             Bonus = bonus,
             Count = model.Words.GetValueOrDefault(v.Name),
-            Doc = () => DescribeVar(v),
+            Doc = () => DescribeVar(v, inferred),
         };
     }
 
@@ -248,6 +263,7 @@ internal sealed class CompletionEngine
         var d = new DocInfo
         {
             Sig = SignatureHelp.MethodSig(m),
+            Code = ModuleDoc.Example(m.DocComment),
             Subtitle = string.Join(" · ", new[] { "Метод модуля", m.Annotation, m.Export ? "Экспорт" : null, $"строка {m.StartLine + 1}" }
                 .Where(s => s != null)),
         };
@@ -259,10 +275,9 @@ internal sealed class CompletionEngine
         return d;
     }
 
-    private DocInfo DescribeVar(VarInfo v)
+    private DocInfo DescribeVar(VarInfo v, TypeRef? t)
     {
         var model = _model!;
-        var t = model.TypeOfVar(v);
         var d = new DocInfo { Sig = new SigParts { Name = v.Name, Returns = t?.Name ?? "" } };
         string where = v.Method != null ? $"{(v.Method.IsFunction ? "функция" : "процедура")} {v.Method.Name}" : "";
         var body = new StringBuilder();
@@ -300,14 +315,15 @@ internal sealed class CompletionEngine
         return d;
     }
 
-    private List<Candidate> LocalsOf(MethodInfo m, int? caretLine)
+    private List<Candidate> LocalsOf(MethodInfo m, int? caretLine, ModuleModel.Flow? flow)
     {
-        return m.Vars.Values.Select(v => VarCandidate(v, caretLine)).ToList();
+        return m.Vars.Values.Select(v => VarCandidate(v, caretLine, flow)).ToList();
     }
 
     // ------------------------------------------------------------------ query
 
-    public List<Suggestion> Query(string before, CodeContext ctx, bool atDocumentStart, bool forced = false, int max = 40)
+    public List<Suggestion> Query(string before, CodeContext ctx, bool atDocumentStart, bool forced = false, int max = 40,
+        string[]? nativeNames = null)
     {
         var result = new List<Suggestion>();
         string norm = ModuleModel.Normalize(before);
@@ -332,6 +348,12 @@ internal sealed class CompletionEngine
             caretLine = _model?.LocateCaretLine(norm, atDocumentStart);
             method = _model?.MethodAt(caretLine);
             pool = PoolFor(norm, ctx, method, caretLine, forced);
+            if (ctx.AfterDot && nativeNames is { Length: > 0 })
+                pool = pool.Concat(nativeNames.Select(name => new Candidate(name, CandidateKind.Field)
+                {
+                    Detail = "1С", Bonus = 45, NativeOnly = true,
+                    Doc = () => new DocInfo { Title = name, Subtitle = "Подсказка Конфигуратора у каретки" },
+                }));
         }
         return Rank(pool, ctx, max);
     }
@@ -349,15 +371,17 @@ internal sealed class CompletionEngine
         }
         else if (ctx.AfterDot)
         {
-            pool = MemberPool(norm, ctx, method, allowFallback: forced || ctx.Prefix.Length > 0);
+            pool = MemberPool(norm, ctx, method, forced || ctx.Prefix.Length > 0, Flow());
             if (UseSnippets && ctx.Prefix.Length >= 2) pool = pool.Concat(PostfixPool(norm, ctx));
         }
         else
         {
-            pool = GeneralPool(method, caretLine);
+            pool = GeneralPool(method, caretLine, Flow(), ctx.Prefix);
             if (UseSnippets && AtStatementStart(norm, ctx.Prefix.Length)) pool = _snippets.Concat(pool);
         }
         return pool;
+
+        ModuleModel.Flow? Flow() => _model?.FlowAt(method, caretLine, norm.Length - norm.LastIndexOf('\n') - 1);
     }
 
     private static readonly System.Text.RegularExpressions.Regex PostfixExprRx = new(
@@ -463,18 +487,53 @@ internal sealed class CompletionEngine
         catch (Exception ex) { Log.Debug("signature: " + ex.Message); return null; }
     }
 
-    private IEnumerable<Candidate> GeneralPool(MethodInfo? method, int? caretLine)
+    private IEnumerable<Candidate> ExportPool(string prefix, MethodInfo? caller)
+    {
+        if (_md == null || prefix.Length < 3 || !_exports.TryGetValue(prefix[..3], out var bucket)) yield break;
+        var side = Directives.SideOf(caller, _model?.IsFormModule == true);
+        foreach (var (module, source) in bucket)
+        {
+            if (!source.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                module == _model?.Owner?.Object || _model?.FindVar(module.Name, caller) != null ||
+                (Directives.IsClient(side) && !module.Client && !module.ServerCall) ||
+                (Directives.IsServer(side) && !module.Server) ||
+                (side is ExecSide.ClientServer or ExecSide.ClientServerNoContext && (!module.Server || !(module.Client || module.ServerCall)))) continue;
+            string name = module.Global ? source.Name : module.Name + "." + source.Name;
+            yield return new Candidate(name, CandidateKind.TypeMethod)
+            {
+                MatchFrom = name.Length - source.Name.Length,
+                Detail = module.Global ? module.Name : "экспорт",
+                Insert = InsertParens ? name + (source.ParamsText.Length == 0 ? "()" : "(") : null,
+                Doc = () => ExportDoc(module, source.Name, name),
+            };
+        }
+    }
+
+    private DocInfo ExportDoc(MdObject module, string method, string name)
+    {
+        if (_md?.ExportSignature(module, method) is not { } signature)
+            return new DocInfo { Title = name, Subtitle = "Общий модуль · " + module.Name };
+        var doc = DescribeMethod(signature);
+        doc.Sig!.Name = name;
+        doc.Subtitle = $"Общий модуль · {module.Name} · Экспорт · строка {signature.StartLine + 1}";
+        return doc;
+    }
+
+    private IEnumerable<Candidate> GeneralPool(MethodInfo? method, int? caretLine, ModuleModel.Flow? flow, string prefix)
     {
         var model = _model;
         var list = new List<Candidate>();
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void AddAll(IEnumerable<Candidate> cs) { foreach (var c in cs) { list.Add(c); known.Add(c.Text); } }
 
-        if (method != null) AddAll(LocalsOf(method, caretLine));
-        AddAll(_moduleCands);
+        if (method != null) AddAll(LocalsOf(method, caretLine, flow));
+        AddAll(_moduleCands.Where(c => !known.Contains(c.Text)).Select(c =>
+            flow != null && c.Kind == CandidateKind.ModuleVar && model!.ModuleVars.TryGetValue(c.Text, out var global)
+                ? VarCandidate(global, caretLine, flow) : c));
         AddAll(_mdCands);
         AddAll(_keywords);
         AddAll(_globals);
+        AddAll(ExportPool(prefix, method));
         AddAll(_extras);
 
         if (model != null)
@@ -512,7 +571,7 @@ internal sealed class CompletionEngine
         return !(Directives.NoContext(side) && Directives.FormContext.Contains(c.Text));
     }
 
-    private IEnumerable<Candidate> MemberPool(string norm, CodeContext ctx, MethodInfo? method, bool allowFallback)
+    private IEnumerable<Candidate> MemberPool(string norm, CodeContext ctx, MethodInfo? method, bool allowFallback, ModuleModel.Flow? flow)
     {
         var model = _model;
         var list = new List<Candidate>();
@@ -520,7 +579,7 @@ internal sealed class CompletionEngine
 
         var segs = ctx.DotIndex >= 0 ? Chain.Backward(norm, ctx.DotIndex) : null;
         string chainText = segs == null ? "" : string.Join(".", segs.Select(s => s.Name + (s.Call ? "()" : "") + (s.Index ? "[]" : "")));
-        var t = segs != null ? model.ResolveChain(segs, method) : null;
+        var t = segs != null ? model.ResolveChain(segs, method, flow: flow) : null;
 
         Candidate Field(string name, string detail, int bonus, string subtitle, int line, int count) => new(name, CandidateKind.Field)
         {
@@ -537,9 +596,11 @@ internal sealed class CompletionEngine
 
         // 1. members seen after exactly this chain in the module (built-in members are added in step 5 with their docs)
         Dictionary<string, MemberSeen>? seenHere = null;
-        if (segs != null && model.ChainMembers.TryGetValue(Chain.Key(segs), out seenHere))
+        if (segs != null && (seenHere = model.SeenMembers(segs, method, flow)) != null)
             foreach (var m in seenHere.Values.Where(m => !IsTypeMember(m.Name)).OrderByDescending(m => m.Count))
-                list.Add(Field(m.Name, "×" + m.Count, 70, $"Используется после «{chainText}» · {m.Count} раз(а)", m.Line, m.Count));
+                list.Add(m.Inferred
+                    ? Field(m.Name, "возможно", 25, "Возможный реквизит по коду проведения", m.Line, m.Count)
+                    : Field(m.Name, "×" + m.Count, 70, $"Используется после «{chainText}» · {m.Count} раз(а)", m.Line, m.Count));
 
         // 2. dynamic members of the inferred value: structure keys, table columns
         if (t?.Extra != null)
@@ -576,11 +637,20 @@ internal sealed class CompletionEngine
                     },
                 };
                 if (mem.IsMethod && InsertParens) c.Insert = mem.Name + (mem.Params!.Length == 0 ? "()" : "(");
+                if (mem.IsMethod && t?.Name?.StartsWith("ОбщийМодуль.", StringComparison.OrdinalIgnoreCase) == true &&
+                    _md?.Config.Find(MdKind.CommonModule, t.Name[12..]) is { } module)
+                    c.Doc = () => ExportDoc(module, md.Name, module.Name + "." + md.Name);
                 list.Add(c);
             }
 
+        // Existing candidates retain their type, parameter info and insertion behavior.
+        if (segs is { Count: 1 } && !segs[0].Call && !segs[0].Index && Live != null && _md == null &&
+            model.FindVar(segs[0].Name, method) == null &&
+            !Directives.IsClient(Directives.SideOf(method, model.IsFormModule)))
+            list.AddRange(Live.Members(segs[0].Name));
+
         // 6. nothing known: every member name used in the module
-        if (list.Count == 0 && allowFallback)
+        if (list.Count == 0 && allowFallback && seenHere == null)
             foreach (var m in model.AllMembers.Values)
                 list.Add(Field(m.Name, "×" + m.Count, 0, $"Член, встречающийся в модуле {m.Count} раз(а) (тип «{chainText}» не определён)", m.Line, m.Count));
         return list;

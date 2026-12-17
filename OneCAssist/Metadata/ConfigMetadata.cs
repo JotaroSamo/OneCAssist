@@ -17,6 +17,13 @@ namespace OneCAssist.Metadata;
 internal sealed class ConfigMetadata
 {
     public string Root = "", Name = "";
+    internal WorkspaceIndex? Workspace { get; set; }
+    // XML is read-only. Retain small documents for one reload, with a bounded source-size budget.
+    private readonly ConcurrentDictionary<string, (long ticks, long size, XDocument doc)> _xml = new(StringComparer.OrdinalIgnoreCase);
+    private ConfigMetadata? _previous;
+    private long _cachedBytes;
+    private int _reused;
+    internal int ReusedXml => _reused;
     public Dictionary<MdKind, Dictionary<string, MdObject>> Objects { get; } = new();
 
     private readonly Dictionary<string, List<string>> _definedTypes = new(StringComparer.OrdinalIgnoreCase);
@@ -61,7 +68,7 @@ internal sealed class ConfigMetadata
     // ------------------------------------------------------------------ loading
 
     /// <summary>Loads the dump at <paramref name="root"/>; null if there is no Configuration.xml.</summary>
-    public static ConfigMetadata? Load(string root)
+    public static ConfigMetadata? Load(string root, ConfigMetadata? previous = null)
     {
         string cfgPath;
         try
@@ -77,8 +84,8 @@ internal sealed class ConfigMetadata
         }
 
         var sw = Stopwatch.StartNew();
-        var md = new ConfigMetadata { Root = root };
-        var cfg = LoadXml(cfgPath);
+        var md = new ConfigMetadata { Root = root, _previous = previous };
+        var cfg = md.LoadXml(cfgPath);
         if (cfg != null) md.Name = Text(El(El(MainElement(cfg), "Properties"), "Name"));
 
         md.LoadDefinedTypes(Path.Combine(root, "DefinedTypes"));
@@ -106,6 +113,7 @@ internal sealed class ConfigMetadata
             catch (Exception ex) { Log.Debug($"Метаданные: пропущен {job.xml}: {ex.Message}"); }
         });
 
+        md._previous = null;
         int forms = 0;
         foreach (var o in bag)
         {
@@ -185,6 +193,10 @@ internal sealed class ConfigMetadata
 
         switch (kind)
         {
+            case MdKind.Document:
+                foreach (var item in Els(El(props, "RegisterRecords"), "Item"))
+                    o.RegisterRecords.Add(Text(item).Trim());
+                break;
             case MdKind.Constant:
                 // A constant has no attributes; its value type is exposed as the "Значение" pseudo-attribute.
                 var types = ParseType(El(props, "Type"));
@@ -294,7 +306,7 @@ internal sealed class ConfigMetadata
         }
     }
 
-    private static void LoadPredefined(string path, List<string> into)
+    private void LoadPredefined(string path, List<string> into)
     {
         if (!File.Exists(path)) return;
         var doc = LoadXml(path);
@@ -464,10 +476,14 @@ internal sealed class ConfigMetadata
             {
                 try
                 {
-                    string text = BslScanner.Normalize(File.ReadAllText(s.path));
-                    var set = BslScanner.MethodNames(text);
+                    if (Workspace == null || !Workspace.TryMethods(s.path, out var set, out int length))
+                    {
+                        string text = BslScanner.Normalize(File.ReadAllText(s.path));
+                        set = BslScanner.MethodNames(text);
+                        length = text.Length;
+                    }
                     if (set.Count > 0)
-                        bag.Add(new ModuleEntry { Obj = s.obj, Form = s.form, Kind = s.kind, Names = set, Length = text.Length });
+                        bag.Add(new ModuleEntry { Obj = s.obj, Form = s.form, Kind = s.kind, Names = set, Length = length });
                 }
                 catch (Exception ex) { Log.Debug($"Метаданные: не прочитан модуль {s.path}: {ex.Message}"); }
             });
@@ -488,9 +504,24 @@ internal sealed class ConfigMetadata
 
     // ------------------------------------------------------------------ XML helpers (namespace-agnostic)
 
-    private static XDocument? LoadXml(string path)
+    private XDocument? LoadXml(string path)
     {
-        try { return XDocument.Load(path, LoadOptions.None); }
+        try
+        {
+            var file = new FileInfo(path);
+            long ticks = file.LastWriteTimeUtc.Ticks, size = file.Length;
+            XDocument doc;
+            if (_previous != null && _previous._xml.TryGetValue(path, out var old)
+                && old.ticks == ticks && old.size == size)
+            {
+                doc = old.doc;
+                System.Threading.Interlocked.Increment(ref _reused);
+            }
+            else doc = XDocument.Load(path, LoadOptions.None);
+            if (size <= 512 * 1024 && System.Threading.Interlocked.Add(ref _cachedBytes, size) <= 8 * 1024 * 1024)
+                _xml[path] = (ticks, size, doc);
+            return doc;
+        }
         catch (Exception ex)
         {
             Log.Debug($"Метаданные: не разобран {path}: {ex.Message}");

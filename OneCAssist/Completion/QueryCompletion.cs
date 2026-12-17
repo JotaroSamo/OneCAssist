@@ -26,6 +26,9 @@ internal static class QueryCompletion
     private static readonly Regex ParamRx = new($@"&(?<p>{Id})", RO);
     private static readonly Regex SetParamRx = new($@"УстановитьПараметр\s*\(\s*""(?<p>[^""]+)""", RO);
     private static readonly Regex TempTableRx = new($@"\b(?:ПОМЕСТИТЬ|INTO)\s+(?<t>{Id})", RO);
+    private static readonly Regex DropRx = new($@"^\s*(?:УНИЧТОЖИТЬ|DROP)\s+(?<t>{Id})\b", RO);
+    private static readonly Regex SelectRx = new(@"^\s*(?:ВЫБРАТЬ|SELECT)\b(?:\s+(?:РАЗРЕШЕННЫЕ|РАЗЛИЧНЫЕ|ALLOWED|DISTINCT|(?:ПЕРВЫЕ|TOP)\s+\d+)\b)*", RO);
+    private static readonly Regex ProjectionRx = new($@"(?:\s+(?:КАК|AS)\s+|^\s*(?:{Id}\s*\.\s*)*)(?<name>{Id})\s*$", RO | RegexOptions.NonBacktracking);
 
     private static readonly (string text, string desc)[] Keywords =
     {
@@ -275,12 +278,19 @@ internal static class QueryCompletion
             return list;
         }
 
+        var (statement, start, tables) = Batch(fullText, queryText.Length);
+        var aliases = Aliases(statement);
+        foreach (Match source in CommaSourceRx.Matches(statement))
+            if (tables.ContainsKey(source.Groups["src"].Value))
+                aliases.TryAdd(source.Groups["a"].Value, source.Groups["src"].Value);
         if (ctx.AfterDot)
         {
             var segs = Chain.Backward(queryText, ctx.DotIndex);
             if (segs == null) return list;
             var names = segs.Select(s => s.Name).ToList();
-            var aliases = Aliases(fullText);
+            if (names.Count == 1 && tables.TryGetValue(aliases.GetValueOrDefault(names[0], names[0]), out var fields))
+                foreach (string field in fields)
+                    list.Add(FieldCandidate(field, "", "Поле временной таблицы", names[0]));
 
             // alias chain first (an alias may be named like a table class: ... КАК Документ): Т.Поле.Поле.
             if (aliases.TryGetValue(names[0], out var src))
@@ -325,17 +335,19 @@ internal static class QueryCompletion
             }
             // no metadata: fields already used after the same alias
             if (names.Count == 1)
-                foreach (var f in AliasUseRx.Matches(fullText).Cast<Match>()
+                foreach (var f in AliasUseRx.Matches(statement).Cast<Match>()
+                             .Where(m => m.Index + start > ctx.DotIndex || m.Index + start + m.Length <= ctx.DotIndex)
                              .Where(m => m.Groups["a"].Value.Equals(names[0], StringComparison.OrdinalIgnoreCase))
-                             .Select(m => m.Groups["f"].Value).Where(f => f != ctx.Prefix).Distinct(StringComparer.OrdinalIgnoreCase))
+                             .Select(m => m.Groups["f"].Value).Where(f => f != ctx.Prefix)
+                             .Except(list.Select(c => c.Text), StringComparer.OrdinalIgnoreCase))
                     list.Add(new Candidate(f, CandidateKind.QueryField) { Detail = "поле", Bonus = 40, Doc = () => new DocInfo { Title = $"{names[0]}.{f}", Subtitle = "Поле, уже используемое в тексте запроса" } });
             return list;
         }
 
         // plain word: aliases, temp tables, keywords, functions, table classes
-        foreach (var (alias, source) in Aliases(fullText))
+        foreach (var (alias, source) in aliases)
             list.Add(new Candidate(alias, CandidateKind.Local) { Detail = MetadataIndex.Short(source), Bonus = 60, Doc = () => new DocInfo { Title = alias, Subtitle = "Псевдоним таблицы", Body = source } });
-        foreach (var tt in TempTables(fullText))
+        foreach (var tt in tables.Keys)
             list.Add(new Candidate(tt, CandidateKind.QueryTable) { Detail = "врем. таблица", Bonus = 55, Doc = () => new DocInfo { Title = tt, Subtitle = "Временная таблица (ПОМЕСТИТЬ)" } });
         AddKeywords(list, queryText, ctx.Prefix);
         return list;
@@ -391,6 +403,44 @@ internal static class QueryCompletion
             _paramModel = model;
         }
         return _paramNames;
+    }
+
+    // Only completed statements before the caret contribute temporary tables.
+    // Keep positions intact while masking quoted values and nested expressions.
+    private static (string statement, int start, Dictionary<string, HashSet<string>> tables) Batch(string full, int caret)
+    {
+        var tables = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        if (!full.Contains(';')) return (full, 0, tables);
+        int start = 0, depth = 0;
+        bool quoted = false;
+        var mask = full.ToCharArray();
+        for (int i = 0; i < full.Length; i++)
+        {
+            char c = full[i];
+            if (c == '"') quoted = !quoted;
+            if (quoted || c == '"') { mask[i] = '#'; continue; }
+            if (c == '(') depth++;
+            if (depth > 0)
+            {
+                mask[i] = '#';
+                if (c == ')') depth--;
+                continue;
+            }
+            if (c != ';') continue;
+            if (i >= caret) return (full[start..i], start, tables);
+            string text = new(mask, start, i - start);
+            start = i + 1;
+            if (DropRx.Match(text) is { Success: true } drop)
+                tables.Remove(drop.Groups["t"].Value);
+            if (SelectRx.Match(text) is not { Success: true } select ||
+                TempTableRx.Match(text) is not { Success: true } temp || temp.Index < select.Length) continue;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string expr in text[select.Length..temp.Index].Split(','))
+                if (ProjectionRx.Match(expr) is { Success: true } field)
+                    names.Add(field.Groups["name"].Value);
+            tables[temp.Groups["t"].Value] = names;
+        }
+        return (full[start..], start, tables);
     }
 
     private static HashSet<string> TempTables(string queryText) =>

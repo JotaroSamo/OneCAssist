@@ -9,6 +9,11 @@ namespace OneCAssist.Completion;
 /// <summary>Which configuration object/form the open module belongs to.</summary>
 internal sealed record ModuleOwner(MdObject? Object, MdForm? Form, string Kind) // Kind: Object, Manager, Form, Common
 {
+    public string? SourcePath => Kind switch
+    {
+        "Object" => Object?.ObjectModulePath, "Manager" => Object?.ManagerModulePath,
+        "Common" => Object?.ModulePath, "Form" => Form?.ModulePath, _ => null
+    };
     public string Describe => Object == null ? "" :
         $"{MetadataIndex.KindTitle(Object.Kind)}.{Object.Name}" + (Form != null ? $" · форма {Form.Name}" : Kind switch
         {
@@ -201,6 +206,26 @@ internal sealed class MetadataIndex
         string name = kind + ":" + arg;
         switch (kind)
         {
+            case "Движения":
+            {
+                if (Config.Find(MdKind.Document, arg) is not { } document) return null;
+                var def = new TypeDef { Name = name, Description = "Движения документа " + arg };
+                foreach (string reference in document.RegisterRecords)
+                {
+                    var parts = reference.Split('.');
+                    if (parts.Length != 2) continue;
+                    var register = parts[0] switch
+                    {
+                        "AccumulationRegister" => Config.Find(MdKind.AccumulationRegister, parts[1]),
+                        "InformationRegister" => Config.Find(MdKind.InformationRegister, parts[1]),
+                        _ => null
+                    };
+                    if (register == null) continue;
+                    string prefix = register.Kind == MdKind.AccumulationRegister ? "РегистрНакопления" : "РегистрСведений";
+                    Prop(def, register.Name, prefix + "НаборЗаписей." + register.Name, "Движения по регистру " + register.Name);
+                }
+                return def;
+            }
             case "ДанныеФормы": // form data of the main attribute: attributes + tabular sections, no object methods
             {
                 if (!TypeRegistry.TryGet(arg, out var objDef)) return null;
@@ -403,7 +428,7 @@ internal sealed class MetadataIndex
                     Method(def, "Записать", "[РежимЗаписи], [РежимПроведения]", "", "Записывает документ; РежимЗаписиДокумента.Проведение — провести.");
                     Method(def, "УстановитьНовыйНомер", "[Префикс]", "", "Присваивает документу новый номер.");
                     Method(def, "УстановитьВремя", "[РежимУстановкиВремени]", "", "Устанавливает время документа.");
-                    Prop(def, "Движения", "", "Наборы записей регистров, по которым документ делает движения.");
+                    Prop(def, "Движения", "Движения:" + o.Name, "Наборы записей регистров, по которым документ делает движения.");
                 }
                 else Method(def, "Записать", "", "", "Записывает объект в базу.");
                 Method(def, "Удалить", "", "", "Непосредственно удаляет объект из базы.");
@@ -587,19 +612,71 @@ internal sealed class MetadataIndex
     /// Source of a method of another module, for a peek: "ОбщийМодуль.Метод" (chain = [module]) or
     /// "Справочники.Номенклатура.Метод" (chain = [collection, object], manager module). Null if not in the dump.
     /// </summary>
-    public (string title, string location, string code)? MethodSource(IReadOnlyList<string> chain, string method)
+    internal ModuleOwner? ResolveModule(IReadOnlyList<string> chain)
     {
-        MdObject? o = null; string? path = null, title = null;
         if (chain.Count == 1 && Config.Find(MdKind.CommonModule, chain[0]) is { } cm)
-        {
-            o = cm; path = cm.ModulePath; title = $"ОбщийМодуль.{cm.Name}";
-        }
+            return new ModuleOwner(cm, null, "Common");
         else if (chain.Count == 2)
         {
             var k = Kinds.FirstOrDefault(x => (x.Collection[..^"Менеджер".Length]).Equals(chain[0], StringComparison.OrdinalIgnoreCase));
-            if (k != null && Config.Find(k.Kind, chain[1]) is { } obj) { o = obj; path = obj.ManagerModulePath; title = $"{k.Title}.{obj.Name} (модуль менеджера)"; }
+            if (k != null && Config.Find(k.Kind, chain[1]) is { } obj) return new ModuleOwner(obj, null, "Manager");
         }
-        if (o == null || path == null || !System.IO.File.Exists(path)) return null;
+        return null;
+    }
+
+    private readonly ConcurrentDictionary<MdObject, Dictionary<string, MethodInfo>> _signatures = new();
+
+    internal MethodInfo? ExportSignature(MdObject module, string name) =>
+        _signatures.GetOrAdd(module, BuildSignatures).GetValueOrDefault(name);
+
+    internal MethodInfo? ResolveExport(ModuleModel model, MethodInfo caller, BslSyntax.Node member)
+    {
+        string[] names = member.Children switch
+        {
+            [{ Kind: BslSyntax.Kind.Name } module] => [module.Text],
+            [{ Kind: BslSyntax.Kind.Member, Children: [{ Kind: BslSyntax.Kind.Name } group] } obj] => [group.Text, obj.Text],
+            _ => []
+        };
+        if (names.Length == 0 || model.FindVar(names[0], caller) != null ||
+            ResolveModule(names)?.Object is not { } target) return null;
+        return _signatures.GetOrAdd(target, BuildSignatures).GetValueOrDefault(member.Text);
+    }
+
+    private static Dictionary<string, MethodInfo> BuildSignatures(MdObject target)
+    {
+        var result = new Dictionary<string, MethodInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in target.ExportMethods.GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            // Multiple variants under conditional compilation cannot be selected reliably from a dump.
+            if (group.Count() != 1) continue;
+            var source = group.First();
+            var method = new MethodInfo { Name = target.Name + "." + source.Name, IsFunction = source.IsFunction,
+                Async = source.Async, Export = true, ParamsText = source.ParamsText,
+                DocComment = source.DocComment, StartLine = source.Line - 1 };
+            bool valid = true;
+            foreach (var part in ModuleModel.SplitTopLevel(source.ParamsText))
+            {
+                if (source.ParamsText.Length == 0) break;
+                string text = part.Trim();
+                int eq = text.IndexOf('=');
+                string name = (eq < 0 ? text : text[..eq]).Trim();
+                bool byVal = name.StartsWith("Знач ", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Val ", StringComparison.OrdinalIgnoreCase);
+                if (byVal)
+                    name = name[(name.IndexOf(' ') + 1)..].Trim();
+                if (name.Length == 0 || !name.All(CodeContext.IsIdentChar) || eq == text.Length - 1) { valid = false; break; }
+                method.Params.Add(new VarInfo { Name = name, Kind = VarKind.Param, Method = method, ByVal = byVal,
+                    Default = eq < 0 ? null : text[(eq + 1)..].Trim() });
+            }
+            if (valid) result[source.Name] = method;
+        }
+        return result;
+    }
+
+    public (string title, string location, string code)? MethodSource(IReadOnlyList<string> chain, string method)
+    {
+        var owner = ResolveModule(chain);
+        if (owner?.Object is not { } o || owner.SourcePath is not { } path || !System.IO.File.Exists(path)) return null;
+        string title = owner.Kind == "Common" ? $"ОбщийМодуль.{o.Name}" : $"{KindTitle(o.Kind)}.{o.Name} (модуль менеджера)";
         string[] lines;
         try { lines = System.IO.File.ReadAllLines(path); }
         catch (Exception ex) { Log.Debug("peek: " + ex.Message); return null; }

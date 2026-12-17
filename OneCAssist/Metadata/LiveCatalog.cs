@@ -1,0 +1,95 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Automation;
+using OneCAssist.Completion;
+
+namespace OneCAssist.Metadata;
+
+// 1C exposes the configuration tree as flat siblings. Never expand, select or scroll them.
+internal sealed class LiveCatalog
+{
+    internal readonly record struct Row(string Name, bool Expanded, bool Branch);
+    private readonly Dictionary<string, List<string>> _groups = new(StringComparer.OrdinalIgnoreCase);
+    internal int Count => _groups.Values.Sum(names => names.Count);
+    private readonly Dictionary<string, Candidate[]> _members = new(StringComparer.OrdinalIgnoreCase);
+    internal Candidate[] Members(string group)
+    {
+        if (!_groups.TryGetValue(group, out var names)) return Array.Empty<Candidate>();
+        if (_members.TryGetValue(group, out var cached)) return cached;
+        return _members[group] = names.Select(name => new Candidate(name, CandidateKind.Metadata)
+        {
+            Detail = "дерево 1С", Bonus = 55,
+            Doc = () => new DocInfo { Title = group + "." + name, Subtitle = "Объект из открытого дерева конфигурации" },
+        }).ToArray();
+    }
+
+    private static readonly (string Section, string End, string Manager)[] Sections =
+    {
+        ("Справочники", "Документы", "Справочники"),
+        ("Документы", "Журналы документов", "Документы"),
+        ("Регистры сведений", "Регистры накопления", "РегистрыСведений"),
+        ("Регистры накопления", "Регистры бухгалтерии", "РегистрыНакопления"),
+    };
+
+    internal static bool Identifier(string text) => text.Length is > 0 and <= 128 &&
+        !char.IsDigit(text[0]) && text.All(CodeContext.IsIdentChar);
+
+    internal static LiveCatalog Parse(List<Row> rows)
+    {
+        var catalog = new LiveCatalog();
+        if (rows.Count < 4 || !rows[0].Expanded || !rows.Any(r => r.Name == "Общие") ||
+            !rows.Any(r => r.Name == "Константы")) return catalog;
+        foreach (var (section, end, manager) in Sections)
+        {
+            int start = rows.FindIndex(r => r.Name == section);
+            int stop = rows.FindIndex(r => r.Name == end);
+            if (start < 1 || stop <= start || !rows[start].Expanded) continue;
+            var names = new List<string>();
+            for (int i = start + 1; i < stop; i++)
+            {
+                var row = rows[i];
+                // Without UIA Level a nested node could be mistaken for a sibling.
+                if (section == "Документы" && row.Name is "Нумераторы" or "Последовательности")
+                {
+                    if (row.Expanded) break;
+                    continue;
+                }
+                if (!row.Branch || !Identifier(row.Name)) break;
+                names.Add(row.Name);
+                if (row.Expanded) break;
+            }
+            if (names.Count > 0) catalog._groups[manager] = names;
+        }
+        return catalog;
+    }
+
+    internal static LiveCatalog Read(AutomationElement root)
+    {
+        var lists = root.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List));
+        LiveCatalog? result = null;
+        foreach (AutomationElement list in lists)
+        {
+            var cache = new CacheRequest();
+            cache.Add(AutomationElement.NameProperty);
+            cache.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
+            using var request = cache.Activate();
+            var children = list.FindAll(TreeScope.Children,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
+            if (children.Count < 4 || children.Count > 10000) continue;
+            var rows = new List<Row>(children.Count);
+            foreach (AutomationElement child in children)
+            {
+                object state = child.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
+                rows.Add(new(child.Cached.Name ?? "", state is ExpandCollapseState.Expanded,
+                    state is ExpandCollapseState.Expanded or ExpandCollapseState.Collapsed));
+            }
+            var catalog = Parse(rows);
+            if (catalog.Count == 0) continue;
+            if (result != null) return new(); // ambiguous configuration windows
+            result = catalog;
+        }
+        return result ?? new();
+    }
+}

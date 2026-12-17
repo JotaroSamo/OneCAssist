@@ -3,7 +3,7 @@
   <PropertyGroup>
     <!-- Exe (not WinExe) on purpose: the MVP logs to the console. -->
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <!-- UseWPF only to reference UIAutomationClient / UIAutomationTypes (System.Windows.Automation). -->
     <UseWPF>true</UseWPF>
@@ -15,7 +15,7 @@
     <AssemblyName>OneCAssist</AssemblyName>
 
     <!-- Release version: bump here only (shown in the tray menu, the log and by the version switch). -->
-    <Version>1.2.0</Version>
+    <Version>1.6.1</Version>
     <Product>OneCAssist</Product>
     <Description>IntelliSense в стиле Rider для Конфигуратора 1С</Description>
     <Copyright>© 2026 OneCAssist</Copyright>

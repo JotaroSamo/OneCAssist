@@ -26,14 +26,27 @@ internal sealed class DocForm : NoActivateForm
     {
         if (doc == null || doc.HeaderText.Length == 0 && doc.Body.Length == 0) { Hide(); return; }
         _doc = doc;
-        int w = PanelWidth;
-        int h = Math.Min(Measure(w), MaxHeight);
-
         var screen = Screen.FromPoint(anchor.Location).WorkingArea;
-        int x = anchor.Right + 6;
-        if (x + w > screen.Right) x = anchor.Left - w - 6;
-        if (x < screen.Left) x = screen.Left;
-        int top = Math.Max(screen.Top, Math.Min(anchor.Top, screen.Bottom - h));
+        int gap = S(6);
+        int right = screen.Right - anchor.Right - gap, left = anchor.Left - screen.Left - gap;
+        int w = Math.Min(PanelWidth, Math.Max(left, right));
+        int x, top, h;
+        if (w >= S(240))
+        {
+            x = right >= w ? anchor.Right + gap : anchor.Left - gap - w;
+            h = Math.Min(Measure(w), Math.Min(MaxHeight, screen.Height));
+            top = Math.Clamp(anchor.Top, screen.Top, screen.Bottom - h);
+        }
+        else
+        {
+            // A wide search result can leave no space on either side.
+            int below = screen.Bottom - anchor.Bottom - gap, above = anchor.Top - screen.Top - gap;
+            if (Math.Max(above, below) < S(96)) { Hide(); return; }
+            w = Math.Min(PanelWidth, screen.Width);
+            h = Math.Min(Measure(w), Math.Min(MaxHeight, Math.Max(above, below)));
+            x = Math.Clamp(anchor.Left, screen.Left, screen.Right - w);
+            top = below >= h ? anchor.Bottom + gap : anchor.Top - h - gap;
+        }
         Bounds = new Rectangle(x, top, w, h);
         if (!Visible) Show();
         Invalidate();
@@ -61,15 +74,22 @@ internal sealed class DocForm : NoActivateForm
 
         // header: coloured signature or plain title
         var runs = _doc.Sig != null ? RichText.Signature(_doc.Sig, t, f) : new List<Run> { new(_doc.Title, f.CodeBold, t.DocTitle) };
-        y += RichText.Layout(g, runs, new Rectangle(Pad, y, inner, 999)) + 4;
+        y += RichText.Layout(g, runs, new Rectangle(Pad, y, inner, 999)) + S(5);
 
         if (_doc.Subtitle.Length > 0)
-            y += DrawWrapped(g, _doc.Subtitle, f.UiSmall, t.DocMuted, y, inner) + 6;
+            y += DrawWrapped(g, _doc.Subtitle, f.UiSmall, PopupForm.Blend(t.DocMuted, t.DocText, 0.7), y, inner) + S(5);
 
         if (_doc.Body.Length > 0 || _doc.Params.Count > 0 || !string.IsNullOrEmpty(_doc.Code))
         {
-            if (g != null) using (var pen = new Pen(PopupForm.Blend(t.Border, t.DocBack, 0.5))) g.DrawLine(pen, Pad, y, size.Width - Pad, y);
-            y += 8;
+            y += S(5);
+            if (g != null)
+            {
+                using var body = new SolidBrush(PopupForm.Blend(t.CodeBack, t.DocBack, 0.4));
+                g.FillRectangle(body, 0, y, size.Width, size.Height - y);
+                using var pen = new Pen(PopupForm.Blend(t.Border, t.DocBack, 0.65));
+                g.DrawLine(pen, 0, y, size.Width, y);
+            }
+            y += S(10);
         }
 
         if (_doc.Body.Length > 0)
@@ -77,12 +97,12 @@ internal sealed class DocForm : NoActivateForm
 
         if (_doc.Params.Count > 0)
         {
-            y += DrawWrapped(g, "Параметры", f.UiBold, t.DocTitle, y, inner) + 3;
+            y += DrawWrapped(g, "Параметры", f.UiBold, t.DocTitle, y, inner) + S(5);
             foreach (var (name, doc) in _doc.Params)
             {
                 var pr = new List<Run> { new(name, f.CodeBold, t.Variable) };
                 if (doc.Length > 0) { pr.Add(new Run(" — ", f.Ui, t.DocMuted)); pr.Add(new Run(doc, f.Ui, t.DocText)); }
-                y += RichText.Layout(g, pr, new Rectangle(Pad + 8, y, inner - 8, 999)) + 3;
+                y += RichText.Layout(g, pr, new Rectangle(Pad, y, inner, 999)) + S(5);
             }
             y += 5;
         }

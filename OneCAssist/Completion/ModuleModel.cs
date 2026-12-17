@@ -43,6 +43,7 @@ internal sealed class MethodInfo
 internal sealed class MemberSeen
 {
     public string Name = "";
+    public bool Inferred;
     public int Count, Line;
 }
 
@@ -61,7 +62,7 @@ internal sealed class TypeRef
 /// members seen after each access chain, query fields, and a small type inference on top of it.
 /// Line-based and forgiving: it must survive half-typed code.
 /// </summary>
-internal sealed class ModuleModel
+internal sealed partial class ModuleModel
 {
     private const string Id = @"[\p{L}_][\p{L}\p{Nd}_]*";
     private const RegexOptions RO = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
@@ -91,6 +92,8 @@ internal sealed class ModuleModel
         }), StringComparer.OrdinalIgnoreCase);
 
     public readonly string Text;
+    private BslSyntax? _syntax;
+    internal BslSyntax Syntax => _syntax ??= new BslSyntax(this);
     public readonly string[] Lines;
     private readonly string[] _code;   // comments removed, string contents blanked (same length as Lines)
     private readonly string[] _codeS;  // comments removed, strings kept
@@ -110,6 +113,9 @@ internal sealed class ModuleModel
 
     private int _lastCaret;
     private readonly Dictionary<VarInfo, TypeRef?> _typeCache = new();
+    private readonly HashSet<MethodInfo> _resolvingReturns = new();
+    private readonly Dictionary<MethodInfo, TypeRef> _returnTypes = new();
+    private int _returnBudget;
 
     public static string Normalize(string s) => s.Replace("\r\n", "\n").Replace('\r', '\n');
 
@@ -379,7 +385,12 @@ internal sealed class ModuleModel
                 if (!ModuleVars.ContainsKey(t))
                     ModuleVars[t] = new VarInfo { Name = t, Kind = VarKind.Module, Line = line, Export = export };
             }
-            else GetOrAddVar(method, t, line, VarKind.Local).Declared = true;
+            else
+            {
+                if (!method.Vars.TryGetValue(t, out var local))
+                    method.Vars[t] = local = new VarInfo { Name = t, Method = method, Line = line, Kind = VarKind.Local };
+                local.Declared = true;
+            }
         }
     }
 
@@ -552,10 +563,10 @@ internal sealed class ModuleModel
 
     // ------------------------------------------------------------------ type inference
 
-    public TypeRef? ResolveChain(IReadOnlyList<Seg> segs, MethodInfo? m, int depth = 0)
+    public TypeRef? ResolveChain(IReadOnlyList<Seg> segs, MethodInfo? m, int depth = 0, Flow? flow = null)
     {
         if (segs.Count == 0 || depth > 8) return null;
-        var t = ResolveHead(segs[0], m, depth);
+        var t = ResolveHead(segs[0], m, depth, flow);
         if (segs[0].Index) t = ElementOf(t);
         for (int k = 1; k < segs.Count; k++)
         {
@@ -565,9 +576,10 @@ internal sealed class ModuleModel
         return t;
     }
 
-    private TypeRef? ResolveHead(Seg s, MethodInfo? m, int depth)
+    private TypeRef? ResolveHead(Seg s, MethodInfo? m, int depth, Flow? flow = null)
     {
-        if (!s.Call && FindVar(s.Name, m) is { } v) return TypeOfVar(v, depth + 1);
+        if (!s.Call && FindVar(s.Name, m) is { } v)
+            return flow != null ? flow.TypeOf(v) : TypeOfVar(v, depth + 1);
         if (!s.Call && Md?.ResolveHead(Owner, s.Name) is { } mt) return mt;
         if (IsFormModule && !s.Call)
         {
@@ -579,8 +591,28 @@ internal sealed class ModuleModel
             }
         }
         if (BslLibrary.Globals.TryGetValue(s.Name, out var g) && g.Returns.Length > 0) return new TypeRef(g.Returns);
-        if (s.Call && Methods.FirstOrDefault(x => x.IsFunction && x.Name.Equals(s.Name, StringComparison.OrdinalIgnoreCase)) is { ReturnType: { } rt })
-            return new TypeRef(rt);
+        if (s.Call && Methods.FirstOrDefault(x => x.IsFunction && x.Name.Equals(s.Name, StringComparison.OrdinalIgnoreCase)) is { } method)
+        {
+            if (method.ReturnType != null) return new TypeRef(method.ReturnType);
+            if (_returnTypes.TryGetValue(method, out var known)) return known;
+            if (_resolvingReturns.Count == 0) _returnBudget = 32;
+            if (depth > 8 || _resolvingReturns.Count >= 8 || !Syntax.Returns.TryGetValue(method.StartLine, out var returns) ||
+                (_returnBudget -= returns.Count) < 0 ||
+                !_resolvingReturns.Add(method)) return null;
+            try
+            {
+                TypeRef? result = null;
+                foreach (var ret in returns)
+                {
+                    var type = Infer(ret.Children[0], method, depth + 1, FlowAt(method, ret.Line, ret.Col));
+                    if (type?.Name == null || result != null && !string.Equals(result.Name, type.Name, StringComparison.OrdinalIgnoreCase)) return null;
+                    result = result == null ? type : SharedType(result, type);
+                }
+                if (result != null) _returnTypes[method] = result;
+                return result;
+            }
+            finally { _resolvingReturns.Remove(method); }
+        }
         return null;
     }
 
@@ -628,6 +660,11 @@ internal sealed class ModuleModel
                 break;
         }
         if (t == null)
+            foreach (var line in v.AssignLines)
+                if (Syntax.Assignments.TryGetValue(line, out var statements) &&
+                    statements.FirstOrDefault(n => n.Text.Equals(v.Name, StringComparison.OrdinalIgnoreCase)) is { } assignment &&
+                    (t = Infer(assignment.Children[1], v.Method, depth)) != null) break;
+        if (t == null)
             foreach (var rhs in v.Rhs)
                 if ((t = ResolveExpr(rhs, v.Method, depth)) != null) break;
 
@@ -640,6 +677,64 @@ internal sealed class ModuleModel
         }
         _typeCache[v] = t;
         return t;
+    }
+
+    private static TypeRef SharedType(TypeRef a, TypeRef b) => new(a.Name)
+    {
+        Extra = Flow.Common(new[] { a.Extra, b.Extra }),
+        RowExtra = Flow.Common(new[] { a.RowExtra, b.RowExtra })
+    };
+
+    // The parser masks literal contents but preserves UTF-16 offsets.
+    private string? LiteralText(BslSyntax.Node arg) =>
+        arg.Kind == BslSyntax.Kind.Literal && arg.Text.Length >= 2 && arg.Text[0] == '"' && arg.Text[^1] == '"'
+            ? Lines[arg.Line].Substring(arg.Col + 1, arg.Text.Length - 2) : null;
+
+    private TypeRef? Infer(BslSyntax.Node node, MethodInfo? method, int depth, Flow? flow = null)
+    {
+        // Bound both left-deep binary chains and recursive calls in incomplete modules.
+        if (depth > 12) return null;
+        var children = node.Children;
+        TypeRef? Child(int i) => Infer(children[i], method, depth + 1, flow);
+        switch (node.Kind)
+        {
+            case BslSyntax.Kind.New: return new(node.Text);
+            case BslSyntax.Kind.Name: return ResolveHead(new(node.Text, false, false), method, depth, flow);
+            case BslSyntax.Kind.Literal:
+                return new(node.Text[0] switch { '"' => "Строка", '\'' => "Дата", _ when char.IsDigit(node.Text[0]) => "Число", _ => "Булево" });
+            case BslSyntax.Kind.Unary: return new(node.Text is "+" or "-" ? "Число" : "Булево");
+            case BslSyntax.Kind.Binary:
+                if (node.Text is not ("+" or "-" or "*" or "/" or "%")) return new("Булево");
+                var lhs = Child(0)?.Name;
+                var rhs = Child(1)?.Name;
+                if (lhs == "Дата" && rhs == "Число" && node.Text is "+" or "-") return new("Дата");
+                if (lhs == "Дата" && rhs == "Дата" && node.Text == "-") return new("Число");
+                return lhs == "Число" && rhs == "Число" || lhs == "Строка" && node.Text == "+" ? new(lhs) : null;
+            case BslSyntax.Kind.Index: return ElementOf(Child(0));
+            case BslSyntax.Kind.Member: return MemberOf(Child(0), new(node.Text, false, false));
+            case BslSyntax.Kind.Call:
+                var callee = children[0];
+                if (callee.Kind == BslSyntax.Kind.New)
+                {
+                    var type = new TypeRef(callee.Text);
+                    if (children.Length > 1 && callee.Text.ToUpperInvariant() is "СТРУКТУРА" or "ФИКСИРОВАННАЯСТРУКТУРА" &&
+                        LiteralText(children[1]) is { } keys)
+                        type.Extra = new(keys.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                            .Where(key => Regex.IsMatch(key, "^" + Id + "$", RO)), StringComparer.OrdinalIgnoreCase);
+                    return type;
+                }
+                if (callee.Kind == BslSyntax.Kind.Member)
+                    return MemberOf(Infer(callee.Children[0], method, depth + 1, flow), new(callee.Text, true, false));
+                if (callee.Text == "?" && children.Length == 4)
+                {
+                    var left = Child(2);
+                    var right = Child(3);
+                    return left?.Name != null && right != null && string.Equals(left.Name, right.Name, StringComparison.OrdinalIgnoreCase)
+                        ? SharedType(left, right) : null;
+                }
+                return ResolveHead(new(callee.Text, true, false), method, depth);
+            default: return null;
+        }
     }
 
     public TypeRef? ResolveExpr(string? e, MethodInfo? m, int depth)

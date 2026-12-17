@@ -14,6 +14,9 @@ internal sealed class Settings
     public bool Enabled { get; set; } = true;
     public bool AcceptOnEnter { get; set; } = true;
     public bool ShowSignature { get; set; } = true;
+    public bool DefinitionOnF12 { get; set; } // opt in to overriding the platform shortcut
+    public bool PreferOwnListAfterDot { get; set; } = true;
+    public bool LiveMetadata { get; set; } = true;
     public bool ShowProblemHint { get; set; } = true;  // problem of the caret line above it (Alt+Enter fixes)
     public string MetadataPath { get; set; } = "";   // folder of "Выгрузить конфигурацию в файлы", "" = none
     public bool Snippets { get; set; } = true;

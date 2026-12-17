@@ -78,8 +78,16 @@ internal static class Preview
         Console.WriteLine($"scene-hint: {file}");
 
         var rename = new System.Collections.Generic.List<NavItem> { new(0, 0, "ИтогоПоДокументу", "4 места в методе Записать", CandidateKind.Local) };
-        RenderNav(theme, rename, 0, "Новое имя для «Сумма»  ·  Enter  ·  Esc", "	Сумма = Сумма + Строка.Сумма; // Ctrl+Alt+R",
+        RenderNav(theme, rename, 0, "Новое имя для «Сумма»  ·  Enter — просмотр  ·  Esc", "	Сумма = Сумма + Строка.Сумма; // Ctrl+Alt+R",
             Path.Combine(dir, "scene-rename.png"));
+        RenderNav(theme, new()
+        {
+            new(1, 0, "[=] 2:2  Сумма → Итог = 0;", "объявление", CandidateKind.Local),
+            new(3, 0, "[x] 4:2  Сумма → Итог = Сумма + Строка.Сумма;", "", CandidateKind.Local),
+            new(3, 0, "[x] 4:10  Сумма = Сумма → Итог + Строка.Сумма;", "", CandidateKind.Local),
+            new(6, 0, "[ ] 7:11  Сообщить(Сумма → Итог);", "", CandidateKind.Local),
+        }, 1, "3/4 · Пробел — выбор · Enter — применить · Esc — отмена", "\tСумма = Сумма + Строка.Сумма;",
+            Path.Combine(dir, "scene-rename-preview.png"));
     }
 
     private static void RenderNav(Theme theme, System.Collections.Generic.List<NavItem> nav, int selected, string footer, string codeLine, string file)

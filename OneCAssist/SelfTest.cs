@@ -8,7 +8,7 @@ using OneCAssist.Metadata;
 namespace OneCAssist;
 
 /// <summary>Engine checks without 1C: `OneCAssist --selftest`. Exit code = number of failures.</summary>
-internal static class SelfTest
+internal static partial class SelfTest
 {
     internal const string Module = @"
 Перем КэшНастроек Экспорт; // кэш на сеанс
@@ -140,6 +140,19 @@ internal static class SelfTest
         SnippetAndQueryChecks();
         FormatterChecks();
         NavigationChecks();
+        WorkspaceChecks();
+        RenameChecks();
+        SyntaxChecks();
+        LiveChecks();
+        SemanticDiagnosticsChecks();
+        SafetyChecks();
+        Diag14Checks();
+        Nav14Checks();
+        Infer16Checks();
+        Live16Checks();
+        Types14Checks();
+        Check(ModuleDoc.Example("Описание\nПример: Тест();\nВозвращаемое значение: Число") == "Тест();" &&
+              ModuleDoc.Returns("Возвращаемое значение: Число\nПример: Тест();") == "Число", "карточка метода: отдельный пример");
         DiagnosticsChecks();
         EditingChecks();
         DirectiveChecks();
@@ -464,6 +477,20 @@ internal static class SelfTest
             e.SetMetadata(new MetadataIndex(cfg));
             e.SetModel(new ModuleModel(Plain));
             string b = Caret(Plain);
+            const string exported = "ОбщегоНазначенияСервер.ЗначениеРеквизитаОбъекта";
+            var qualified = Find(e, b, "значениерекв", exported);
+            Check(qualified?.Candidate.Insert == exported + "(" && qualified.Doc?.Params.Count == 2 &&
+                  qualified.Doc.Params[1].Doc.Contains("Строка"), "общий модуль: вставка полного имени и документация параметров");
+            NotExpect(e, b, "Зн", exported);
+            NotExpect(e, b, "Новый ЗначениеРекв", exported);
+            NotExpect(e, b, "Список.ЗначениеРекв", exported);
+            e.InsertParens = false;
+            Check(Find(e, b, "ЗначениеРекв", exported) is { Candidate.Insert: null }, "общий модуль: учтён режим без скобок");
+            e.InsertParens = true;
+            const string shadowed = "Процедура Тест(ОбщегоНазначенияСервер)\n\t// КАРЕТКА\nКонецПроцедуры";
+            e.SetModel(new ModuleModel(shadowed));
+            NotExpect(e, Caret(shadowed), "ЗначениеРекв", exported);
+            e.SetModel(new ModuleModel(Plain));
             Expect(e, b, "Справочники.", "Номенклатура");
             Expect(e, b, "Справочники.Номенклатура.НайтиПоК", "НайтиПоКоду");
             Expect(e, b, "Справочники.Номенклатура.Арт", "АртикулНоменклатуры");     // export of the manager module
@@ -477,6 +504,7 @@ internal static class SelfTest
             NotExpect(e, b, "ОбщегоНазначенияСервер.Пров", "ПроверитьИмяРеквизита"); // not exported
             Expect(e, b, "ОбщегоН", "ОбщегоНазначенияСервер");
             var sig = e.Signature(Tail(b + "ОбщегоНазначенияСервер.ЗначениеРеквизитаОбъекта(Ссылка, "), false);
+            Check(sig?.ActiveDoc?.Contains("Строка") == true, "общий модуль: описание активного параметра");
             Check(sig?.Sig.Name == "ЗначениеРеквизитаОбъекта" && sig.Active == 1, $"подсказка параметров экспортной функции общего модуля: {sig?.Sig.Name}#{sig?.Active}");
 
             // form module: Объект / Элементы of the form
@@ -502,6 +530,9 @@ internal static class SelfTest
             Expect(e, ob, "Товары.Добавить().Це", "Цена");
             Expect(e, ob, "СтрокаТЧ.Це", "Цена");                     // loop over the tabular section
             Expect(e, ob, "ЭтотОбъект.Сум", "Сумма");
+            Expect(e, ob, "Движения.Ост", "ОстаткиТоваров");
+            Expect(e, ob, "Движения.ОстаткиТоваров.Добавить().Кол", "Количество");
+            NotExpect(e, ob, "Движения.Цены", "ЦеныНоменклатуры");
 
             // query text with metadata
             e.SetModel(new ModuleModel(Plain));

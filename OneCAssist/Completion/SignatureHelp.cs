@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using OneCAssist.Metadata;
 
 namespace OneCAssist.Completion;
 
@@ -72,7 +73,16 @@ internal static class SignatureHelp
                 var owner = model.ResolveChain(segs.Take(segs.Count - 1).ToList(), method);
                 if (owner?.Name != null && TypeRegistry.TryGet(owner.Name, out var td)
                     && td.Members.TryGetValue(name, out var mem) && mem.IsMethod)
+                {
                     info = FromBuiltin(mem, td.Name + ".");
+                    if (td.Name.StartsWith("ОбщийМодуль.", StringComparison.OrdinalIgnoreCase) &&
+                        model.Md?.Config.Find(MdKind.CommonModule, td.Name[12..]) is { } module &&
+                        model.Md.ExportSignature(module, name) is { } export && commas < export.Params.Count)
+                    {
+                        info.Sig.Prefix = module.Name + ".";
+                        info.ActiveDoc = ModuleModel.ParamDoc(export, export.Params[commas].Name);
+                    }
+                }
             }
         }
         if (info == null || info.Sig.Params == null || info.Sig.Params.Count == 0) return null;
@@ -136,15 +146,20 @@ internal static class ModuleDoc
         return string.Join("\n", res).Trim();
     }
 
-    public static string? Returns(string doc)
+    public static string? Example(string doc) => Section(doc, "Пример|Example", "\n");
+    public static string? Returns(string doc) => Section(doc, "Возвращаемое значение|Returns", " ");
+
+    private static string? Section(string doc, string headings, string separator)
     {
         var lines = doc.Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
-            if (!Regex.IsMatch(lines[i], @"^\s*(Возвращаемое значение|Returns)\s*:", RegexOptions.IgnoreCase)) continue;
-            var res = new List<string>();
-            for (int j = i + 1; j < lines.Length && !SectionRx.IsMatch(lines[j]); j++) res.Add(lines[j].Trim());
-            var s = string.Join(" ", res).Trim();
+            var header = SectionRx.Match(lines[i]);
+            if (!header.Success || !Regex.IsMatch(header.Groups[1].Value, "^(?:" + headings + ")$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+            var res = new List<string> { lines[i][header.Length..].Trim() };
+            for (int j = i + 1; j < lines.Length && !SectionRx.IsMatch(lines[j]); j++)
+                res.Add(separator == " " ? lines[j].Trim() : lines[j].TrimEnd());
+            var s = string.Join(separator, res).Trim();
             return s.Length > 0 ? s : null;
         }
         return null;

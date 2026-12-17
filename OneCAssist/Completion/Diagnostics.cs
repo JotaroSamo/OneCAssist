@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OneCAssist.Metadata;
+using Kind = OneCAssist.Completion.BslSyntax.Kind;
+using Node = OneCAssist.Completion.BslSyntax.Node;
 
 namespace OneCAssist.Completion;
 
@@ -73,14 +75,43 @@ internal static class Diagnostics
         try
         {
             Duplicates(m, res);
+            res.AddRange(m.Syntax.Problems);
             var ctx = new Ctx(m, md);
             foreach (var mi in m.Methods) CheckMethod(m, mi, ctx, res);
             Semicolons(m, res);
+            SemanticDiagnostics.Check(m, res, md);
+            RepeatedQueries(m, res);
             if (md != null) QueryChecks.Check(m, md, res);
         }
         catch (Exception ex) { Log.Debug("diagnostics: " + ex.Message); }
         res.Sort((a, b) => a.Line != b.Line ? a.Line.CompareTo(b.Line) : a.Col.CompareTo(b.Col));
         return res;
+    }
+
+    private static void RepeatedQueries(ModuleModel m, List<Problem> res)
+    {
+        // A collection or range expression is evaluated before the loop body.
+        var todo = new Stack<(Node node, bool repeated)>();
+        todo.Push((m.Syntax.Root, false));
+        while (todo.TryPop(out var entry))
+        {
+            var (node, repeated) = entry;
+            if (node.Kind == Kind.Block && node.Text.ToUpperInvariant() is "ДЛЯ" or "FOR" or "ПОКА" or "WHILE")
+            {
+                foreach (var branch in node.Children)
+                    foreach (var child in branch.Children)
+                        todo.Push((child, repeated || child.Kind is not (Kind.ForEach or Kind.Range)));
+                continue;
+            }
+            if (repeated && node.Kind == Kind.Call && node.Children is
+                [{ Kind: Kind.Member, Children: [{ Kind: Kind.Name } receiver] } member] &&
+                member.Text.ToUpperInvariant() is "ВЫПОЛНИТЬ" or "ВЫПОЛНИТЬПАКЕТ" or "ВЫПОЛНИТЬПАКЕТСПРОМЕЖУТОЧНЫМИДАННЫМИ" &&
+                m.MethodAt(receiver.Line) is { } method && m.FindVar(receiver.Text, method) is { } variable &&
+                string.Equals(m.FlowAt(method, receiver.Line, receiver.Col)?.TypeOf(variable)?.Name, "Запрос", StringComparison.OrdinalIgnoreCase))
+                res.Add(new(member.Line, member.Col, Severity.Hint,
+                    "Запрос в цикле может выполняться многократно. Проверьте, можно ли получить данные одним запросом до цикла."));
+            foreach (var child in node.Children) todo.Push((child, repeated));
+        }
     }
 
     private static void Duplicates(ModuleModel m, List<Problem> res)
@@ -455,6 +486,16 @@ internal static class Diagnostics
             // ;; and "Тогда;"
             for (int i = 0; i < code.Length; i++)
             {
+                if (code[i] is '&' or '|' && i + 1 < code.Length && code[i + 1] == code[i])
+                {
+                    string op = code[i] == '&' ? "И" : "ИЛИ";
+                    string replacement = (i > 0 && !char.IsWhiteSpace(code[i - 1]) ? " " : "") + op +
+                        (i + 2 < code.Length && !char.IsWhiteSpace(code[i + 2]) ? " " : "");
+                    res.Add(new(li, i, Severity.Error, $"В BSL используйте «{op}» вместо «{code.Substring(i, 2)}»",
+                        new QuickFix($"Заменить на «{op}»", li, i, i + 2, replacement)));
+                    i++;
+                    continue;
+                }
                 if (code[i] != ';') continue;
                 int p = i - 1;
                 while (p >= 0 && code[p] is ' ' or '\t') p--;

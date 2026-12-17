@@ -22,6 +22,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args.Contains("--live-test")) return LiveTest.Run();
         Log.Verbose = args.Contains("-v");
         if (args.Contains("--version")) { Console.WriteLine("OneCAssist " + Version); return 0; }
         if (args.Contains("--dump")) return Dump(args.SkipWhile(a => a != "--dump").Skip(1).Where(a => !a.StartsWith('-')).ToArray());
@@ -72,6 +73,7 @@ internal static class Program
             Console.WriteLine($"== {p.ProcessName} pid={p.Id} '{p.MainWindowTitle}'");
             var sw = Stopwatch.StartNew();
             var root = AutomationElement.FromHandle(p.MainWindowHandle);
+            var catalog = Metadata.LiveCatalog.Read(root);
             var docs = root.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
             Console.WriteLine($"   документов (модулей): {docs.Count}, поиск {sw.ElapsedMilliseconds} мс");
@@ -98,7 +100,7 @@ internal static class Program
                 foreach (var m in model.Methods.Take(10))
                     Console.WriteLine($"   · {m.Signature}  [стр. {m.StartLine + 1}-{m.EndLine + 1}] vars: {string.Join(", ", m.Vars.Values.Select(v => $"{v.Name}({v.Kind})"))}");
                 if (snap == null) continue;
-                var engine = new CompletionEngine();
+                var engine = new CompletionEngine { Live = catalog };
                 engine.SetModel(model);
                 int? line = model.LocateCaretLine(ModuleModel.Normalize(snap.Before), snap.Before.Length < EditorReader.TailLength);
                 Console.WriteLine($"   каретка: строка {(line + 1)?.ToString() ?? "?"}, метод {model.MethodAt(line)?.Name ?? "-"}, rect={snap.CaretRect}");

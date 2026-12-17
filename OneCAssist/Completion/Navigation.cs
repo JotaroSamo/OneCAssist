@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace OneCAssist.Completion;
 
 /// <summary>A place in the module to jump to: shown in the navigation list (structure, usages, problems).</summary>
-internal sealed record NavItem(int Line, int Col, string Text, string Detail, CandidateKind Kind, string? Info = null, QuickFix? Fix = null);
+internal sealed record NavItem(int Line, int Col, string Text, string Detail, CandidateKind Kind, string? Info = null, QuickFix? Fix = null, DocInfo? Preview = null);
 
 /// <summary>Rename result: lines From..To (inclusive) are replaced by NewLines.</summary>
 internal sealed record RenamePlan(int From, int To, string[] NewLines, int Count, string Scope, bool Exported, List<(int line, int col)> Hits);
@@ -26,7 +26,7 @@ internal static class Navigation
         string word = before[s..] + after[..e];
         if (word.Length == 0 || char.IsDigit(word[0])) return ("", false);
         int p = s - 1;
-        while (p >= 0 && before[p] is ' ' or '\t') p--;
+        while (p >= 0 && char.IsWhiteSpace(before[p])) p--;
         return (word, p >= 0 && before[p] == '.');
     }
 
@@ -56,6 +56,21 @@ internal static class Navigation
         if (m.FindVar(word, method) is { } v)
         {
             int line = v.Kind == VarKind.Param ? v.Method!.StartLine : v.Line;
+            if (v.Kind == VarKind.Param)
+            {
+                var headerNode = m.Syntax.Root.Children.FirstOrDefault(n => n.Kind == BslSyntax.Kind.Method && n.Line == line);
+                var parameter = headerNode?.Children.FirstOrDefault(n => n.Kind == BslSyntax.Kind.Parameter &&
+                    n.Text.Equals(word, StringComparison.OrdinalIgnoreCase));
+                if (parameter != null) return Item(m, parameter.Line, parameter.Col, DescribeVarKind(v), KindOf(v));
+                // Incomplete headers can still be recognized by the line scanner.
+                for (int i = line; i <= v.Method!.EndLine; i++)
+                {
+                    string header = m.CodeLine(i);
+                    foreach (var (col, _) in Occurrences(header, word))
+                        if (i != line || col > header.IndexOf('(')) return Item(m, i, col, DescribeVarKind(v), KindOf(v));
+                    if (header.Contains(')')) break;
+                }
+            }
             return Item(m, line, ColOf(m, line, word), DescribeVarKind(v), KindOf(v));
         }
         var mi = m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase));
@@ -76,7 +91,21 @@ internal static class Navigation
         for (int li = from; li <= to; li++)
             foreach (var (col, dot) in Occurrences(m.CodeLine(li), word))
             {
-                if (dot != afterDot || AfterNew(m.CodeLine(li), col)) continue;
+                string code = m.CodeLine(li);
+                if (code.TrimStart().StartsWith('#') || code.TrimStart().StartsWith('&')) continue;
+                bool member = dot;
+                if (code.AsSpan(0, col).Trim().IsEmpty)
+                {
+                    for (int prev = li - 1; prev >= 0; prev--)
+                    {
+                        string tail = m.CodeLine(prev).TrimEnd();
+                        if (tail.Length == 0) continue;
+                        member = tail.EndsWith('.');
+                        if (AfterNew(tail, tail.Length)) member = true;
+                        break;
+                    }
+                }
+                if (member != afterDot || AfterNew(code, col)) continue;
                 bool isDef = def != null && def.Line == li && def.Col == col;
                 var owner = m.MethodAt(li);
                 string where = isDef ? "объявление" : owner != null ? owner.Name : "модуль";
@@ -147,7 +176,7 @@ internal static class Navigation
     /// Renames a variable, parameter or method of this module: a local within its method, anything else in the whole
     /// module. For a method, string literals equal to its name are renamed too ("ОписаниеОповещения("ПослеВопроса", …)").
     /// </summary>
-    public static (RenamePlan? plan, string? error) Rename(ModuleModel m, int? caretLine, string word, bool afterDot, string newName)
+    public static (RenamePlan? plan, string? error) Rename(ModuleModel m, int? caretLine, string word, bool afterDot, string newName, IReadOnlySet<(int line, int col)>? selected = null)
     {
         if (word.Length == 0) return (null, "Поставьте курсор на имя");
         var def = Definition(m, caretLine, word, afterDot);
@@ -176,6 +205,13 @@ internal static class Navigation
             foreach (var other in hits.Select(h => m.MethodAt(h.line)).Where(x => x != null && x != v?.Method).Distinct())
                 if (other!.Vars.ContainsKey(newName)) return (null, $"В методе {other.Name} уже есть «{newName}»");
 
+        hits.Sort();
+        if (selected != null)
+        {
+            if (!selected.Contains((def.Line, def.Col))) return (null, "Нужно включить объявление");
+            hits.RemoveAll(hit => !selected.Contains(hit));
+            if (hits.Count != selected.Count) return (null, "Изменились места замены");
+        }
         var lines = m.Lines.ToArray();
         foreach (var g in hits.GroupBy(h => h.line))
         {
@@ -189,7 +225,7 @@ internal static class Navigation
     }
 
     private static readonly Regex HandlerArgRx = new(
-        @"(?:ОписаниеОповещения|ПодключитьОбработчикОжидания|ОтключитьОбработчикОжидания|NotifyDescription|AttachIdleHandler|DetachIdleHandler)\s*\(\s*$",
+        @"(?<![\p{L}\d_.])(?:(?<notify>ОписаниеОповещения|NotifyDescription)|ПодключитьОбработчикОжидания|ОтключитьОбработчикОжидания|AttachIdleHandler|DetachIdleHandler)\s*\(\s*""(?<name>[ ]+)""\s*(?(notify),\s*(?:ЭтотОбъект|ЭтаФорма|ThisObject|ThisForm)\s*(?=[,)])|(?=[,)]))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>Places to rename: code occurrences (a module-level name is skipped where a local hides it) and, for a method,
@@ -204,12 +240,26 @@ internal static class Navigation
             hits.Add((u.Line, u.Col));
         }
         if (mi != null)
+        {
+            // CodeLine masks string contents without shifting columns. Match syntax there, then verify the raw literal.
+            int[] starts = new int[m.LineCount];
+            var code = new System.Text.StringBuilder();
             for (int li = 0; li < m.LineCount; li++)
             {
-                string raw = m.Lines[li], q = "\"" + word + "\"";
-                for (int i = raw.IndexOf(q, StringComparison.OrdinalIgnoreCase); i >= 0; i = raw.IndexOf(q, i + q.Length, StringComparison.OrdinalIgnoreCase))
-                    if (i < m.CodeLine(li).Length && HandlerArgRx.IsMatch(raw[..i])) hits.Add((li, i + 1));
+                starts[li] = code.Length;
+                code.Append(m.CodeLine(li)).Append('\n');
             }
+            foreach (Match match in HandlerArgRx.Matches(code.ToString()))
+            {
+                var name = match.Groups["name"];
+                if (name.Length != word.Length) continue;
+                int li = Array.BinarySearch(starts, name.Index);
+                if (li < 0) li = ~li - 1;
+                int col = name.Index - starts[li];
+                if (m.Lines[li].AsSpan(col, name.Length).Equals(word, StringComparison.OrdinalIgnoreCase))
+                    hits.Add((li, col));
+            }
+        }
         return hits.Distinct().ToList();
     }
 

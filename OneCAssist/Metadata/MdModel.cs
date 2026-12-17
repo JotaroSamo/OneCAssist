@@ -29,7 +29,7 @@ internal sealed class MdTabular
 internal sealed class MdMethod
 {
     public string Name = "", ParamsText = "", DocComment = "";
-    public bool IsFunction;
+    public bool IsFunction, Async;
     public int Line; // 1-based
     public override string ToString() => $"{Name}({ParamsText})";
 }
@@ -55,6 +55,7 @@ internal sealed class MdObject
     public string Name = "", Synonym = "", Comment = "";
     public List<MdAttribute> Attributes = new(), Dimensions = new(), Resources = new();
     public List<MdTabular> TabularSections = new();
+    public List<string> RegisterRecords = new();
     public List<string> EnumValues = new();                 // enum values; predefined items for charts
     public List<MdForm> Forms = new();
     public string? ObjectModulePath, ManagerModulePath, ModulePath;

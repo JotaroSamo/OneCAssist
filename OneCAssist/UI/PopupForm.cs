@@ -22,9 +22,11 @@ internal sealed class PopupForm : NoActivateForm
     private List<Suggestion> _items = new();
     private int _selected, _top, _stickyWidth;
     private int _rowH, _iconSize, _footerH;
+    private readonly Dictionary<string, int> _names = new(), _details = new();
     public bool AcceptOnEnter = true;
 
     public event Action<Suggestion>? ItemClicked;
+    internal bool ToggleOnClick;
     public event Action? SelectionChanged;
 
     public PopupForm()
@@ -35,23 +37,36 @@ internal sealed class PopupForm : NoActivateForm
     public override void ApplyStyle(Theme theme, UiFonts fonts)
     {
         base.ApplyStyle(theme, fonts);
+        _names.Clear();
+        _details.Clear();
         int codeH = TextRenderer.MeasureText("Ay", fonts.Code, Size.Empty, TextFormatFlags.NoPadding).Height;
         _rowH = codeH + S(8);
         _iconSize = codeH + 2;
-        _footerH = ShowFooter ? TextRenderer.MeasureText("Ay", fonts.UiSmall, Size.Empty, TextFormatFlags.NoPadding).Height + S(9) : 0;
+        _footerH = ShowFooter ? TextRenderer.MeasureText("Ay", fonts.UiSmall, Size.Empty, TextFormatFlags.NoPadding).Height + S(13) : 0;
     }
 
     public Suggestion? Selected => _items.Count > 0 ? _items[_selected] : null;
     public int Count => _items.Count;
 
     /// <summary>X offset of the item text inside the window (used to align it under the typed word).</summary>
-    private int TextX => Pad + 6 + _iconSize + 8;
+    private int TextX => Pad + S(9) + _iconSize + S(8);
+
+    // Filtering often returns the same names. Bound both font-specific caches.
+    private static int MeasureLabel(Dictionary<string, int> cache, string text, Font font)
+    {
+        if (text.Length == 0) return 0;
+        if (cache.TryGetValue(text, out int width)) return width;
+        width = TextRenderer.MeasureText(text, font, new Size(9999, 99), One).Width;
+        if (cache.Count >= 1024) cache.Clear();
+        if (text.Length <= 256) cache[text] = width;
+        return width;
+    }
 
     public void ShowAt(Rectangle caret, List<Suggestion> items, int prefixLen, int charWidth)
     {
         SetItems(items);
-        var size = Size;
         var screen = Screen.FromPoint(caret.Location).WorkingArea;
+        var size = new Size(Math.Min(Width, screen.Width), Height);
         int x = caret.Left - prefixLen * Math.Max(charWidth, 0) - TextX;
         var loc = new Point(x, caret.Bottom + 3);
         if (loc.Y + size.Height > screen.Bottom) loc.Y = Math.Max(screen.Top, caret.Top - size.Height - 3); // flip above the line
@@ -69,7 +84,11 @@ internal sealed class PopupForm : NoActivateForm
     {
         var loc = Location;
         SetItems(items, 0);
-        Bounds = new Rectangle(loc, Size);
+        var screen = Screen.FromPoint(loc).WorkingArea;
+        var size = new Size(Math.Min(Width, screen.Width), Height);
+        loc.X = Math.Clamp(loc.X, screen.Left, screen.Right - size.Width);
+        loc.Y = Math.Max(screen.Top, Math.Min(loc.Y, screen.Bottom - size.Height));
+        Bounds = new Rectangle(loc, size);
         Invalidate();
         SelectionChanged?.Invoke();
     }
@@ -80,7 +99,7 @@ internal sealed class PopupForm : NoActivateForm
         string? keep = Selected?.Candidate.Text;
         _items = items;
         _selected = 0;
-        if (selected >= 0) _selected = Math.Min(selected, items.Count - 1);
+        if (selected >= 0 && items.Count > 0) _selected = Math.Min(selected, items.Count - 1);
         else if (keep != null) { int i = items.FindIndex(m => m.Candidate.Text == keep); if (i >= 0) _selected = i; }
         _top = Math.Clamp(_top, 0, Math.Max(0, items.Count - MaxVisible));
         if (_selected < _top) _top = _selected;
@@ -90,11 +109,12 @@ internal sealed class PopupForm : NoActivateForm
         int textW = S(120), detailW = 0;
         foreach (var m in items)
         {
-            textW = Math.Max(textW, TextRenderer.MeasureText(m.Candidate.Text, f.CodeBold, new Size(9999, 99), One).Width);
-            detailW = Math.Max(detailW, TextRenderer.MeasureText(m.Candidate.Detail, f.UiSmall, new Size(9999, 99), One).Width);
+            textW = Math.Max(textW, MeasureLabel(_names, m.Candidate.Text, f.CodeBold));
+            detailW = Math.Max(detailW, MeasureLabel(_details, m.Candidate.Detail, f.UiSmall));
+            if (textW >= S(820)) break;
         }
         int width = TextX + textW + S(28) + Math.Min(detailW, S(240)) + Pad + S(10);
-        width = Math.Clamp(Math.Max(width, _stickyWidth), S(ShowFooter ? 300 : 200), S(820));
+        width = Math.Clamp(Math.Max(width, _stickyWidth), S(ShowFooter ? 326 : 200), S(820));
         _stickyWidth = width; // don't shrink while typing: the list must not jump
         int rows = Math.Min(items.Count, MaxVisible);
         Size = new Size(width, Pad + rows * _rowH + Pad + _footerH);
@@ -116,11 +136,12 @@ internal sealed class PopupForm : NoActivateForm
     protected override void OnMouseDown(MouseEventArgs e)
     {
         int i = _top + (e.Y - Pad) / _rowH;
-        if (e.Y < Pad || i < _top || i >= Math.Min(_items.Count, _top + MaxVisible)) return;
+        if (e.Button != MouseButtons.Left || e.Y < Pad || i < _top || i >= Math.Min(_items.Count, _top + MaxVisible)) return;
         if (i == _selected) { ItemClicked?.Invoke(_items[i]); return; }
         _selected = i;
         Invalidate();
         SelectionChanged?.Invoke();
+        if (ToggleOnClick) ItemClicked?.Invoke(_items[i]);
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -137,6 +158,9 @@ internal sealed class PopupForm : NoActivateForm
         var t = Theme;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var bg = new SolidBrush(t.Back)) g.FillRectangle(bg, 0, 0, size.Width, size.Height);
+        var muted = Blend(t.Muted, t.Text, 0.68);
+        var selectedMatch = Math.Abs(Luma(t.Match) - Luma(t.SelBack)) < 0.32
+            ? Blend(t.SelText, t.Match, 0.8) : Blend(t.Match, t.SelText, 0.76);
 
         for (int row = 0; row < MaxVisible && _top + row < _items.Count; row++)
         {
@@ -150,22 +174,27 @@ internal sealed class PopupForm : NoActivateForm
                 using var path = RoundRect(r, 5);
                 using var b = new SolidBrush(t.SelBack);
                 g.FillPath(b, path);
+                using var rail = new SolidBrush(selectedMatch);
+                g.FillRectangle(rail, r.X + S(2), r.Y + S(5), S(2), r.Height - S(10));
             }
 
             // kind badge
-            var ir = new Rectangle(r.X + 6, r.Y + (r.Height - _iconSize) / 2, _iconSize, _iconSize);
+            var ir = new Rectangle(r.X + S(9), r.Y + (r.Height - _iconSize) / 2, _iconSize, _iconSize);
             var ic = t.IconColor(c.Kind);
             using (var path = RoundRect(ir, 4))
             using (var ib = new SolidBrush(ic)) g.FillPath(ib, path);
             var letterColor = Luma(ic) > 0.6 ? Color.FromArgb(30, 30, 30) : Color.White;
             TextRenderer.DrawText(g, Theme.IconLetter(c.Kind), f.UiBold, ir, letterColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                TextFormatFlags.HorizontalCenter | One);
 
             // name with matched characters highlighted
             int x = r.X + TextX - Pad;
             var textColor = sel ? t.SelText : t.Text;
             var hl = m.Highlight != null ? new HashSet<int>(m.Highlight) : null;
             int pos = 0;
+            int right = r.Right - S(10);
+            if (c.Detail.Length > 0)
+                right -= Math.Min(MeasureLabel(_details, c.Detail, f.UiSmall), r.Width / 3) + S(16);
             while (pos < c.Text.Length)
             {
                 bool h = hl?.Contains(pos) == true;
@@ -174,14 +203,23 @@ internal sealed class PopupForm : NoActivateForm
                 string run = c.Text[pos..end];
                 var font = h ? f.CodeBold : f.Code;
                 int w = TextRenderer.MeasureText(g, run, font, new Size(9999, r.Height), One).Width;
-                TextRenderer.DrawText(g, run, font, new Rectangle(x, r.Y, w + 2, r.Height), h ? t.Match : textColor, One);
+                var ink = h ? (sel ? selectedMatch : t.Match) : textColor;
+                if (x + w > right || (end < c.Text.Length && x + w + S(14) > right))
+                {
+                    if (right > x)
+                        TextRenderer.DrawText(g, c.Text[pos..], font, new Rectangle(x, r.Y, right - x, r.Height),
+                            ink, One | TextFormatFlags.EndEllipsis);
+                    x = right;
+                    break;
+                }
+                TextRenderer.DrawText(g, run, font, new Rectangle(x, r.Y, w + 2, r.Height), ink, One);
                 x += w;
                 pos = end;
             }
 
-            if (c.Detail.Length > 0)
-                TextRenderer.DrawText(g, c.Detail, f.UiSmall, new Rectangle(x + 16, r.Y, r.Right - x - 26, r.Height),
-                    sel ? Blend(t.SelText, t.SelBack, 0.75) : t.Muted, One | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
+            if (c.Detail.Length > 0 && x + S(26) < r.Right)
+                TextRenderer.DrawText(g, c.Detail, f.UiSmall, new Rectangle(x + S(16), r.Y, r.Right - x - S(26), r.Height),
+                    sel ? Blend(t.SelText, t.SelBack, 0.84) : muted, One | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
         }
 
         if (_items.Count > MaxVisible) // thin scrollbar
@@ -196,6 +234,7 @@ internal sealed class PopupForm : NoActivateForm
         // footer: key hints + position
         if (!ShowFooter) return;
         int fy = size.Height - _footerH;
+        using (var fill = new SolidBrush(Blend(t.Border, t.Back, 0.14))) g.FillRectangle(fill, 0, fy, size.Width, _footerH);
         using (var pen = new Pen(Blend(t.Border, t.Back, 0.6))) g.DrawLine(pen, 0, fy, size.Width, fy);
         string hints = FooterText ?? (AcceptOnEnter ? "Tab/Enter — вставить" : "Tab — вставить") + "  ·  Ctrl+Q — описание";
         var fr = new Rectangle(Pad + 6, fy, size.Width - 2 * Pad - 12, _footerH);
@@ -203,10 +242,36 @@ internal sealed class PopupForm : NoActivateForm
         {
             string pos = $"{_selected + 1} / {_items.Count}";
             int pw = TextRenderer.MeasureText(pos, f.UiSmall, new Size(999, 99), One).Width;
-            TextRenderer.DrawText(g, pos, f.UiSmall, fr, t.Muted, One | TextFormatFlags.Right);
+            TextRenderer.DrawText(g, pos, f.UiSmall, fr, muted, One | TextFormatFlags.Right);
             fr.Width -= pw + 12;
         }
-        TextRenderer.DrawText(g, hints, f.UiSmall, fr, t.Muted, One | TextFormatFlags.EndEllipsis);
+        if (FooterText == null)
+        {
+            string key = AcceptOnEnter ? "Tab / Enter" : "Tab";
+            int total = KeyWidth(key) + KeyWidth("Ctrl+Q") + MeasureLabel(_details, "вставить", f.UiSmall) +
+                MeasureLabel(_details, "описание", f.UiSmall) + S(24);
+            if (total <= fr.Width)
+            {
+                DrawKey(key, "вставить");
+                DrawKey("Ctrl+Q", "описание");
+                return;
+            }
+        }
+        TextRenderer.DrawText(g, hints, f.UiSmall, fr, muted, One | TextFormatFlags.EndEllipsis);
+
+        int KeyWidth(string key) => MeasureLabel(_details, key, f.UiSmall) + S(10);
+        void DrawKey(string key, string action)
+        {
+            var rect = new Rectangle(fr.X, fy + S(5), KeyWidth(key), _footerH - S(10));
+            using var path = RoundRect(rect, S(3));
+            double borderMix = Math.Abs(Luma(t.Border) - Luma(t.Back)) > 0.55 ? 0.26 : 0.6;
+            using var fill = new SolidBrush(Blend(t.Border, t.Back, borderMix));
+            g.FillPath(fill, path);
+            TextRenderer.DrawText(g, key, f.UiSmall, rect, t.Text, One | TextFormatFlags.HorizontalCenter);
+            fr.X = rect.Right + S(6);
+            TextRenderer.DrawText(g, action, f.UiSmall, fr, muted, One);
+            fr.X += MeasureLabel(_details, action, f.UiSmall) + S(12);
+        }
     }
 
     internal static GraphicsPath RoundRect(Rectangle r, int rad)
