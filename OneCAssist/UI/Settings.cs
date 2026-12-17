@@ -15,6 +15,8 @@ internal sealed class Settings
     public bool AcceptOnEnter { get; set; } = true;
     public bool ShowSignature { get; set; } = true;
     public bool DefinitionOnF12 { get; set; } // opt in to overriding the platform shortcut
+    public bool RenameOnF2 { get; set; }
+    public bool DoubleShiftSearch { get; set; } = true;
     public bool PreferOwnListAfterDot { get; set; } = true;
     public bool LiveMetadata { get; set; } = true;
     public bool ShowProblemHint { get; set; } = true;  // problem of the caret line above it (Alt+Enter fixes)

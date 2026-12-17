@@ -12,6 +12,8 @@ internal sealed class LiveCatalog
     internal readonly record struct Row(string Name, bool Expanded, bool Branch);
     private readonly Dictionary<string, List<string>> _groups = new(StringComparer.OrdinalIgnoreCase);
     internal int Count => _groups.Values.Sum(names => names.Count);
+    internal IEnumerable<(string group, string name)> Objects =>
+        _groups.SelectMany(pair => pair.Value.Select(name => (pair.Key, name)));
     private readonly Dictionary<string, Candidate[]> _members = new(StringComparer.OrdinalIgnoreCase);
     internal Candidate[] Members(string group)
     {

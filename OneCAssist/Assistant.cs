@@ -22,7 +22,7 @@ internal sealed partial class Assistant : ApplicationContext
     private sealed record RefreshResult(int Seq, bool Open, Rectangle Caret, List<Suggestion> Items,
         string Prefix, int CharWidth, SignatureInfo? Signature, DocumentId Document = default);
 
-    private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees }
+    private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees, Symbols }
     private readonly List<(int line, int col)> _forward = new();
     private DocumentId? _historyOwner;
 
@@ -117,7 +117,7 @@ internal sealed partial class Assistant : ApplicationContext
         _popup.SelectionChanged += () => _popup.BeginInvoke(UpdateDoc); // keep text measuring out of the hook callback
         ApplyStyle();
 
-        _hook = new KeyboardHook { KeyDown = OnKeyDown };
+        _hook = new KeyboardHook { KeyDown = OnKeyDown, ShiftReleased = OnShiftReleased };
         try { _mouse = new MouseHook { Event = OnMouse }; }
         catch (Exception ex) { Log.Write("mouse hook unavailable: " + ex.Message); }
 
@@ -206,6 +206,8 @@ internal sealed partial class Assistant : ApplicationContext
         m.EnabledWhen(m.Action(md, "Не использовать", () => { _settings.MetadataPath = ""; LoadMetadata(""); Changed(); }), () => _settings.MetadataPath.Length > 0);
 
         var keys = m.Sub(root, "Горячие клавиши").DropDownItems;
+        m.Toggle(keys, "Поиск методов и объектов", () => _settings.DoubleShiftSearch, v => { _settings.DoubleShiftSearch = v; Changed(); }, "Shift × 2");
+        m.Toggle(keys, "Переименование с предпросмотром", () => _settings.RenameOnF2, v => { _settings.RenameOnF2 = v; Changed(); }, "F2");
         m.Toggle(keys, "Переход к определению по F12", () => _settings.DefinitionOnF12,
             v => { _settings.DefinitionOnF12 = v; Changed(); });
         m.Info(keys, () => "Вызвать список подсказок", "Ctrl+Alt+Space");
@@ -355,6 +357,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private bool OnKeyDown(Keys vk)
     {
+        if (vk is not (Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)) _shiftTaps.Reset();
         if (!_settings.Enabled) return false;
         if (!EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return false; }
 
@@ -362,6 +365,9 @@ internal sealed partial class Assistant : ApplicationContext
         bool win = Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
         bool shift = Native.IsDown(Native.VK_SHIFT);
         bool plain = !ctrl && !alt && !win && !shift;
+        if (_settings.DoubleShiftSearch && !_expanding && !_nav.Visible && plain &&
+            vk is Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)
+            _shiftTaps.Down(vk, Native.GetForegroundWindow(), Environment.TickCount64);
 
         if (_expanding)
         {
@@ -409,6 +415,12 @@ internal sealed partial class Assistant : ApplicationContext
             HideHint();
         }
 
+        if (plain && vk == Keys.F2 && _settings.RenameOnF2)
+        {
+            HideAll();
+            QueueCommand(Command.Rename);
+            return true;
+        }
         if (plain && vk == Keys.F12 && _settings.DefinitionOnF12)
         {
             HideAll();
@@ -494,6 +506,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void OnMouse(Point p, bool wheel)
     {
+        _shiftTaps.Reset();
         if (!wheel) { Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
         _caretCheck = true; // a click moves the caret
         if (!wheel) Interlocked.Increment(ref _hintGen); // a hint computed for the old caret position is stale
@@ -736,7 +749,8 @@ internal sealed partial class Assistant : ApplicationContext
     }
 
     private string NavFooter() =>
-        _search == null && _navItems.All(i => i.Line < 0) ? _navTitle + "  ·  любая клавиша закрывает"
+        _search?.Symbols == true ? $"{_navTitle}  ·  {(_navFilter.Length > 0 ? _navFilter : "введите имя")}  ·  Enter — открыть  ·  Esc"
+        : _search == null && _navItems.All(i => i.Line < 0) ? _navTitle + "  ·  любая клавиша закрывает"
         : $"{_navTitle}{(_navFilter.Length > 0 ? $"  ·  фильтр: {_navFilter}" : "")}  ·  Enter — перейти"
           + (_navItems.Any(i => i.Fix != null) ? "  ·  Alt+Enter — исправить" : "") + "  ·  Esc";
 
@@ -1120,6 +1134,7 @@ internal sealed partial class Assistant : ApplicationContext
                 GoTo(def, seq, snap.Document);
                 return;
 
+            case Command.Symbols:
             case Command.Search:
             case Command.Callers:
             case Command.Callees:

@@ -10,7 +10,8 @@ namespace OneCAssist;
 internal sealed partial class Assistant
 {
     private sealed record SearchSession(WorkspaceIndex Index, string Word, bool Callers, bool Outgoing,
-        string? Origin, MetadataIndex? Metadata, Dictionary<string, EditorReader.OpenModule> Editors);
+        string? Origin, MetadataIndex? Metadata, Dictionary<string, EditorReader.OpenModule> Editors,
+        bool Symbols, LiveCatalog? Catalog);
     private sealed record SearchFilter(SearchSession Search, string Filter, int Gen, int Seq);
     private SearchSession? _search;
     private SearchFilter? _pendingFilter;
@@ -40,7 +41,7 @@ internal sealed partial class Assistant
     private void StartSearch(Command cmd, string word, bool afterDot, ModuleModel model, EditorSnapshot snap, int seq)
     {
         var caret = snap.CaretRect;
-        if (word.Length == 0) { Message(seq, "Поиск", "Установите курсор на имя", caret); return; }
+        if (cmd != Command.Symbols && word.Length == 0) { Message(seq, "Поиск", "Установите курсор на имя", caret); return; }
         var md = _engine.Metadata;
         var docs = EditorReader.OpenModules(snap.Document, () => Fresh(seq))
             .Select(d => (editor: d, path: md?.OwnerOf(d.Text)?.SourcePath)).ToList();
@@ -69,11 +70,18 @@ internal sealed partial class Assistant
             else if (!afterDot && model.Methods.Any(m => m.Name.Equals(word, StringComparison.OrdinalIgnoreCase)))
                 origin = currentPath ?? model.Owner?.SourcePath;
         }
-        var search = new SearchSession(index, word, callers, outgoing, origin, md, editors);
+        var catalog = md == null && _settings.LiveMetadata &&
+            _catalogOwner == ((uint)snap.ProcessId, Native.GetForegroundWindow()) ? _catalog : null;
+        var search = new SearchSession(index, word, callers, outgoing, origin, md, editors, cmd == Command.Symbols, catalog);
         var (rows, title) = SearchRows(search, "", () => !Fresh(seq));
         if (!Fresh(seq) || !EditorReader.IsFocused(snap.Document)) return;
         if (rows.Count == 0)
         {
+            if (search.Symbols)
+            {
+                Message(seq, "Поиск", "Нет доступных методов или объектов. Откройте модуль или подключите выгрузку", caret);
+                return;
+            }
             Message(seq, "Поиск", md == null ? $"«{word}» не найдено в открытых модулях. Подключите выгрузку для поиска по конфигурации"
                 : $"«{word}» не найдено", caret);
             return;
@@ -112,6 +120,7 @@ internal sealed partial class Assistant
 
     private static (List<NavItem> items, string title) SearchRows(SearchSession search, string filter, Func<bool> cancelled)
     {
+        if (search.Symbols) return SymbolRows(search.Index, search.Metadata, search.Catalog, filter, cancelled);
         var hits = search.Index.Find(search.Word, search.Callers, search.Outgoing, search.Origin,
             names => search.Metadata?.ResolveModule(names)?.SourcePath, (h, _) => MatchesSearch(h, filter), cancelled)
             .Take(501).ToArray();

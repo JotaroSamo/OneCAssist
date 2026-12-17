@@ -17,6 +17,7 @@ internal sealed class KeyboardHook : IDisposable
 
     /// <summary>Called for each physical key-down. Return true to swallow the key.</summary>
     public Func<Keys, bool>? KeyDown;
+    public Action<Keys>? ShiftReleased;
 
     public KeyboardHook()
     {
@@ -32,6 +33,11 @@ internal sealed class KeyboardHook : IDisposable
             var k = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
             int msg = (int)wParam;
             bool injected = k.dwExtraInfo == Native.InjectMarker; // only ours: Punto Switcher / AHK input must still update the list
+            if (!injected && msg is 0x0101 or 0x0105 && (Keys)k.vkCode is Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)
+            {
+                try { ShiftReleased?.Invoke((Keys)k.vkCode); }
+                catch (Exception ex) { Log.Debug("Отпускание Shift: " + ex.Message); }
+            }
             if (!injected && (msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN))
             {
                 try
