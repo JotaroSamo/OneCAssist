@@ -93,6 +93,13 @@ internal static class EditorEdits
         var outputs = m.Bindings.Values.Where(b => b.Site.Line > last && locals.Contains(b.Symbol)).Select(b => b.Symbol).Distinct().ToArray();
         error = "Для извлечения требуется не больше одной новой переменной, используемой ниже";
         if (outputs.Length > 1 || bindings.Any(b => locals.Contains(b.Symbol) && !b.Write && b.Site.Line <= b.Symbol.Line)) return null;
+        // A later failure would skip the return and hide a value already assigned before the exception.
+        if (outputs.Length == 1 && outputs[0].Line < last && InsideTry(m.Syntax.Root, line) &&
+            Enumerable.Range(outputs[0].Line + 1, last - outputs[0].Line).Any(i => !string.IsNullOrWhiteSpace(m.CodeLine(i))))
+        {
+            error = "В блоке Попытка выделите код только до присваивания результата";
+            return null;
+        }
         var inputs = bindings.Select(b => b.Symbol).Where(s => !locals.Contains(s)).Distinct().Select(s => s.Name);
         string name = FreeName(m, "НовыйМетод");
         string call = name + "(" + string.Join(", ", inputs) + ")";
@@ -105,6 +112,21 @@ internal static class EditorEdits
             : $"Функция {call}\n{inner}\n\tВозврат {outputs[0].Name};\nКонецФункции";
         string tail = string.Join("\n", lines[(last + 1)..(caller.EndLine + 1)]);
         return new(line, caller.EndLine, $"{indent}{ret}{call};\n{tail}\n\n{annotation}{declaration}", line, indent.Length + ret.Length);
+    }
+
+    private static bool InsideTry(Node root, int line)
+    {
+        var stack = new Stack<Node>();
+        stack.Push(root);
+        while (stack.TryPop(out var node))
+        {
+            if (node.Line > line || node.End.line < line) continue;
+            if (node.Kind == Kind.Block && node.Text.ToUpperInvariant() is "ПОПЫТКА" or "TRY" &&
+                (node.Children.Length < 2 || line < node.Children[1].Line)) return true;
+            foreach (var child in node.Children)
+                if (child.Kind is Kind.Method or Kind.Block or Kind.Branch) stack.Push(child);
+        }
+        return false;
     }
 
     private static bool CompleteStatements(ModuleModel model, int first, int last, int? callColumn, params Kind[] kinds)
