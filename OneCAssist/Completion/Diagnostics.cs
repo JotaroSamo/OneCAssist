@@ -69,7 +69,7 @@ internal static class Diagnostics
         return res;
     }
 
-    public static List<Problem> Check(ModuleModel m, MetadataIndex? md = null)
+    public static List<Problem> Check(ModuleModel m, MetadataIndex? md = null, bool unusedLocals = false)
     {
         var res = new List<Problem>();
         try
@@ -77,7 +77,11 @@ internal static class Diagnostics
             Duplicates(m, res);
             res.AddRange(m.Syntax.Problems);
             var ctx = new Ctx(m, md);
-            foreach (var mi in m.Methods) CheckMethod(m, mi, ctx, res);
+            foreach (var mi in m.Methods)
+            {
+                CheckMethod(m, mi, ctx, res);
+                if (unusedLocals) UnreadAssignments(m, mi, ctx, res);
+            }
             Semicolons(m, res);
             SemanticDiagnostics.Check(m, res, md);
             RepeatedQueries(m, res);
@@ -86,6 +90,38 @@ internal static class Diagnostics
         catch (Exception ex) { Log.Debug("diagnostics: " + ex.Message); }
         res.Sort((a, b) => a.Line != b.Line ? a.Line.CompareTo(b.Line) : a.Col.CompareTo(b.Col));
         return res;
+    }
+
+    // Report only locals with a confirmed assignment and no possible read.
+    // Unparsed references count as reads, even in unfinished expressions.
+    private static void UnreadAssignments(ModuleModel model, MethodInfo method, Ctx ctx, List<Problem> result)
+    {
+        if (!ModuleModel.IsEndLine(model.CodeLine(method.EndLine))) return;
+        var candidates = method.Vars.Values.Where(v => v.Kind == VarKind.Local &&
+            !ctx.Known.Contains(v.Name) && !v.Name.StartsWith('_')).ToHashSet();
+        if (candidates.Count == 0) return;
+        var writes = new Dictionary<VarInfo, Node>();
+        for (int line = method.StartLine + 1; line < method.EndLine; line++)
+        {
+            string code = model.CodeLine(line);
+            if (code.TrimStart().StartsWith('#')) return;
+            foreach (var word in Words(code))
+            {
+                if (word.AfterDot) continue;
+                if (word.Text.ToUpperInvariant() is "ВЫПОЛНИТЬ" or "ВЫЧИСЛИТЬ" or "EXECUTE" or "EVAL") return;
+                if (!method.Vars.TryGetValue(word.Text, out var symbol) || !candidates.Contains(symbol)) continue;
+                if (model.Bindings.TryGetValue((line, word.Col), out var binding) && binding.Symbol == symbol)
+                {
+                    if (binding.Write) { writes.TryAdd(symbol, binding.Site); continue; }
+                    if (binding.Declaration) continue;
+                }
+                candidates.Remove(symbol);
+            }
+        }
+        foreach (var (symbol, node) in writes)
+            if (candidates.Contains(symbol))
+                result.Add(new Problem(node.Line, node.Col, Severity.Hint,
+                    $"Переменной «{symbol.Name}» присвоено значение, но оно не читается"));
     }
 
     private static void RepeatedQueries(ModuleModel m, List<Problem> res)

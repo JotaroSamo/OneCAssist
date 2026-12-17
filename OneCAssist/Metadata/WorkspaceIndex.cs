@@ -10,7 +10,7 @@ internal sealed class WorkspaceIndex
 {
     internal readonly record struct Hit(string File, int Row, string Name, string Owner, bool Call, string Preview, string Context = "", string? Receiver = null);
     private readonly record struct Position(int Row, string Owner, bool Call, string? Receiver);
-    private sealed record Entry(long Time, long Size, int Length, HashSet<string> Methods, string File,
+    private sealed record Entry(long Time, long Size, int Length, HashSet<string> Methods, string File, (string name, int row)[] Headers,
         string[] Lines, Dictionary<string, Position[]> Matches, Dictionary<string, (string name, Position pos)[]> Calls);
     private static readonly Regex Token = new(
         @"//.*|""(?:""""|[^""])*""?|[\p{L}_][\p{L}\p{Nd}_]*|\S",
@@ -65,13 +65,14 @@ internal sealed class WorkspaceIndex
     private static Entry Parse(string relative, string text, long time, long size)
     {
         var lines = text.Split('\n');
-        var matches = Scan(relative, lines).GroupBy(h => h.Name, StringComparer.OrdinalIgnoreCase)
+        var headers = new List<(string, int)>();
+        var matches = Scan(relative, lines, headers).GroupBy(h => h.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Select(h => new Position(h.Row, h.Owner, h.Call, h.Receiver)).Distinct().ToArray(),
                 StringComparer.OrdinalIgnoreCase);
         var calls = matches.SelectMany(kv => kv.Value.Where(p => p.Call).Select(p => (name: kv.Key, pos: p)))
             .GroupBy(x => x.pos.Owner, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.OrderBy(x => x.pos.Row).ToArray(), StringComparer.OrdinalIgnoreCase);
-        return new Entry(time, size, text.Length, BslScanner.MethodNames(text), relative, lines, matches, calls);
+        return new Entry(time, size, text.Length, BslScanner.MethodNames(text), relative, headers.ToArray(), lines, matches, calls);
     }
 
     private void Add(string path, Entry entry)
@@ -111,7 +112,18 @@ internal sealed class WorkspaceIndex
                 if (!_shadowed.Contains(file)) yield return file;
     }
 
-    private static IEnumerable<Hit> Scan(string path, string[] lines)
+    internal IEnumerable<(string file, string name, int row, string[] lines)> Headers(Func<bool> cancelled)
+    {
+        var entries = _disk == null ? _files.Values.AsEnumerable() :
+            _files.Values.Concat(_disk._files.Values.Where(f => !_shadowed.Contains(f)));
+        foreach (var file in entries)
+        {
+            if (cancelled()) yield break;
+            foreach (var (name, row) in file.Headers) yield return (file.File, name, row, file.Lines);
+        }
+    }
+
+    private static IEnumerable<Hit> Scan(string path, string[] lines, List<(string, int)> headers)
     {
         string owner = "";
         string? receiver = null;
@@ -146,7 +158,7 @@ internal sealed class WorkspaceIndex
                     case "КОНЕЦПРОЦЕДУРЫ": case "КОНЕЦФУНКЦИИ": case "ENDFUNCTION": case "ENDPROCEDURE":
                         owner = ""; continue;
                 }
-                if (header) { owner = name; header = false; yield return new(path, i, name, owner, false, line); }
+                if (header) { owner = name; header = false; headers.Add((name, i)); yield return new(path, i, name, owner, false, line); }
                 else pending = new(path, i, name, owner, false, line, Receiver: prefix);
             }
         }

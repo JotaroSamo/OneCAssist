@@ -11,7 +11,24 @@ internal sealed class LiveCatalog
 {
     internal readonly record struct Row(string Name, bool Expanded, bool Branch);
     private readonly Dictionary<string, List<string>> _groups = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string>> _fields = new(StringComparer.OrdinalIgnoreCase);
+    internal bool SameAs(LiveCatalog? previous) => previous != null &&
+        Equal(_groups, previous._groups) && Equal(_fields, previous._fields);
+
+    private static bool Equal(Dictionary<string, List<string>> left, Dictionary<string, List<string>> right) =>
+        left.Count == right.Count && left.All(p => right.TryGetValue(p.Key, out var names) && p.Value.SequenceEqual(names));
+
+    internal IEnumerable<string> Attributes(string path)
+    {
+        if (_fields.Count == 0) return Array.Empty<string>();
+        var parts = path.ToLowerInvariant().Split('.');
+        bool known = parts is ["документы", _, "создатьдокумент()" or "найтипономеру()" or "получитьссылку()"] or
+            ["справочники", _, "создатьэлемент()" or "найтипокоду()" or "найтипонаименованию()" or "получитьссылку()"];
+        return known && _fields.TryGetValue(parts[0] + "." + parts[1], out var fields) ? fields : Array.Empty<string>();
+    }
     internal int Count => _groups.Values.Sum(names => names.Count);
+    internal IEnumerable<(string group, string name)> Objects =>
+        _groups.SelectMany(pair => pair.Value.Select(name => (pair.Key, name)));
     private readonly Dictionary<string, Candidate[]> _members = new(StringComparer.OrdinalIgnoreCase);
     internal Candidate[] Members(string group)
     {
@@ -28,6 +45,15 @@ internal sealed class LiveCatalog
     {
         ("Справочники", "Документы", "Справочники"),
         ("Документы", "Журналы документов", "Документы"),
+        ("Журналы документов", "Перечисления", "ЖурналыДокументов"),
+        ("Перечисления", "Отчеты", "Перечисления"),
+        ("Отчеты", "Обработки", "Отчеты"),
+        ("Обработки", "Планы видов характеристик", "Обработки"),
+        ("Планы видов характеристик", "Планы счетов", "ПланыВидовХарактеристик"),
+        ("Планы счетов", "Планы видов расчета", "ПланыСчетов"),
+        ("Регистры бухгалтерии", "Регистры расчета", "РегистрыБухгалтерии"),
+        ("Бизнес-процессы", "Задачи", "БизнесПроцессы"),
+        ("Задачи", "Внешние источники данных", "Задачи"),
         ("Регистры сведений", "Регистры накопления", "РегистрыСведений"),
         ("Регистры накопления", "Регистры бухгалтерии", "РегистрыНакопления"),
     };
@@ -57,7 +83,19 @@ internal sealed class LiveCatalog
                 }
                 if (!row.Branch || !Identifier(row.Name)) break;
                 names.Add(row.Name);
-                if (row.Expanded) break;
+                if (!row.Expanded) continue;
+                // Only consume an unambiguous, fully bounded attributes section.
+                if (section is "Справочники" or "Документы" && i + 2 < stop &&
+                    rows[i + 1] is { Name: "Реквизиты", Expanded: true })
+                {
+                    int j = i + 2;
+                    var fields = new List<string>();
+                    while (j < stop && !rows[j].Branch && Identifier(rows[j].Name))
+                        fields.Add(rows[j++].Name);
+                    if (fields.Count > 0 && j < stop && rows[j].Name == "Табличные части")
+                        catalog._fields[manager + "." + row.Name] = fields;
+                }
+                break;
             }
             if (names.Count > 0) catalog._groups[manager] = names;
         }

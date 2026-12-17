@@ -41,6 +41,13 @@ internal sealed class TrayMenu : IDisposable
         Separator(Strip.Items);
     }
 
+    public ToolStripMenuItem Sub(ToolStripItemCollection parent, Func<string> text)
+    {
+        var item = Sub(parent, text());
+        _texts.Add((item, text));
+        return item;
+    }
+
     public ToolStripMenuItem Sub(ToolStripItemCollection parent, string text)
     {
         var m = new ToolStripMenuItem(text) { Padding = ItemPadding };

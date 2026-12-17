@@ -22,7 +22,7 @@ internal sealed partial class Assistant : ApplicationContext
     private sealed record RefreshResult(int Seq, bool Open, Rectangle Caret, List<Suggestion> Items,
         string Prefix, int CharWidth, SignatureInfo? Signature, DocumentId Document = default);
 
-    private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees }
+    private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees, Symbols }
     private readonly List<(int line, int col)> _forward = new();
     private DocumentId? _historyOwner;
 
@@ -117,7 +117,7 @@ internal sealed partial class Assistant : ApplicationContext
         _popup.SelectionChanged += () => _popup.BeginInvoke(UpdateDoc); // keep text measuring out of the hook callback
         ApplyStyle();
 
-        _hook = new KeyboardHook { KeyDown = OnKeyDown };
+        _hook = new KeyboardHook { KeyDown = OnKeyDown, ShiftReleased = OnShiftReleased };
         try { _mouse = new MouseHook { Event = OnMouse }; }
         catch (Exception ex) { Log.Write("mouse hook unavailable: " + ex.Message); }
 
@@ -187,9 +187,16 @@ internal sealed partial class Assistant : ApplicationContext
 
         m.Separator(compl);
         m.Toggle(compl, "Проблема строки над курсором", () => _settings.ShowProblemHint, v => { _settings.ShowProblemHint = v; if (!v) HideHint(); Changed(); }, "Alt+Enter");
+        m.Toggle(compl, "Подчёркивать ошибку текущей строки", () => _settings.UnderlineErrors, v => { _settings.UnderlineErrors = v; HideHint(); Changed(); });
+        m.Toggle(compl, "Тип переменной у курсора", () => _settings.ShowTypeHints, v => { _settings.ShowTypeHints = v; HideHint(); Changed(); });
+        m.Toggle(compl, "Неиспользуемые локальные переменные", () => _settings.UnusedLocals, v => { _settings.UnusedLocals = v; HideHint(); Changed(); });
+        var typing = m.Sub(root, "Автовставка").DropDownItems;
+        m.Toggle(typing, "Точка с запятой при переходе на новую строку", () => _settings.AutoSemicolon, v => { _settings.AutoSemicolon = v; Changed(); });
+        m.Toggle(typing, "Парные скобки и кавычки", () => _settings.AutoPairs, v => { _settings.AutoPairs = v; Changed(); });
+        m.Toggle(typing, "Закрывать блоки по Enter", () => _settings.AutoBlocks, v => { _settings.AutoBlocks = v; Changed(); });
 
         var fmt = m.Sub(root, "Форматирование кода").DropDownItems;
-        m.Info(fmt, () => "Метод под курсором или выделение", "Ctrl+Alt+F");
+        m.Info(fmt, () => "Метод под курсором или выделение  ·  " + Shortcut(0));
         m.Separator(fmt);
         m.Toggle(fmt, "Регистр ключевых слов (если → Если)", () => _settings.KeywordCase, v => { _settings.KeywordCase = v; Changed(); });
         m.Toggle(fmt, "Выравнивать «=» в блоках присваиваний", () => _settings.AlignAssignments, v => { _settings.AlignAssignments = v; Changed(); });
@@ -206,20 +213,13 @@ internal sealed partial class Assistant : ApplicationContext
         m.EnabledWhen(m.Action(md, "Не использовать", () => { _settings.MetadataPath = ""; LoadMetadata(""); Changed(); }), () => _settings.MetadataPath.Length > 0);
 
         var keys = m.Sub(root, "Горячие клавиши").DropDownItems;
+        m.Toggle(keys, "Поиск методов и объектов", () => _settings.DoubleShiftSearch, v => { _settings.DoubleShiftSearch = v; Changed(); }, "Shift × 2");
+        m.Toggle(keys, "Переименование с предпросмотром", () => _settings.RenameOnF2, v => { _settings.RenameOnF2 = v; Changed(); }, "F2");
         m.Toggle(keys, "Переход к определению по F12", () => _settings.DefinitionOnF12,
             v => { _settings.DefinitionOnF12 = v; Changed(); });
         m.Info(keys, () => "Вызвать список подсказок", "Ctrl+Alt+Space");
-        m.Info(keys, () => "Форматировать метод / выделение", "Ctrl+Alt+F");
-        m.Info(keys, () => "Перейти к определению", "Ctrl+Alt+B");
-        m.Info(keys, () => "Найти использования", "Ctrl+Alt+U");
-        m.Info(keys, () => "Структура модуля (методы)", "Ctrl+Alt+M");
+        AddCommandKeys(m, keys);
         m.Info(keys, () => "Назад / вперёд", "Ctrl+Alt+← / →");
-        m.Info(keys, () => "Поиск в выгрузке", "Ctrl+Alt+G");
-        m.Info(keys, () => "Кто вызывает метод", "Ctrl+Alt+H");
-        m.Info(keys, () => "Что вызывает метод", "Ctrl+Alt+J");
-        m.Info(keys, () => "Переименовать", "Ctrl+Alt+R");
-        m.Info(keys, () => "Описание метода (комментарий)", "Ctrl+Alt+D");
-        m.Info(keys, () => "Проблемы в модуле", "Ctrl+Alt+E");
         m.Info(keys, () => "Исправить проблему строки", "Alt+Enter");
         m.Info(keys, () => "Описание вкл/выкл (в списке)", "Ctrl+Q");
 
@@ -337,7 +337,7 @@ internal sealed partial class Assistant : ApplicationContext
         _tray.Icon = _icons[state];
         _tray.Text = state switch
         {
-            TrayState.Active when _problemCount > 0 => $"OneCAssist {Program.Version} — активен · проблем: {_problemCount} (Ctrl+Alt+E)",
+            TrayState.Active when _problemCount > 0 => $"OneCAssist {Program.Version} — активен · проблем: {_problemCount} ({Shortcut(4)})",
             TrayState.Active => $"OneCAssist {Program.Version} — активен в Конфигураторе",
             TrayState.Idle => $"OneCAssist {Program.Version} — ждёт Конфигуратор",
             _ => $"OneCAssist {Program.Version} — на паузе",
@@ -355,6 +355,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private bool OnKeyDown(Keys vk)
     {
+        if (vk is not (Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)) _shiftTaps.Reset();
         if (!_settings.Enabled) return false;
         if (!EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return false; }
 
@@ -362,6 +363,9 @@ internal sealed partial class Assistant : ApplicationContext
         bool win = Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
         bool shift = Native.IsDown(Native.VK_SHIFT);
         bool plain = !ctrl && !alt && !win && !shift;
+        if (_settings.DoubleShiftSearch && !_expanding && !_nav.Visible && plain &&
+            vk is Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)
+            _shiftTaps.Down(vk, Native.GetForegroundWindow(), Environment.TickCount64);
 
         if (_expanding)
         {
@@ -409,6 +413,12 @@ internal sealed partial class Assistant : ApplicationContext
             HideHint();
         }
 
+        if (plain && vk == Keys.F2 && _settings.RenameOnF2)
+        {
+            HideAll();
+            QueueCommand(Command.Rename);
+            return true;
+        }
         if (plain && vk == Keys.F12 && _settings.DefinitionOnF12)
         {
             HideAll();
@@ -418,22 +428,7 @@ internal sealed partial class Assistant : ApplicationContext
         bool altGr = Native.IsDown(Native.VK_RMENU); // AltGr arrives as Ctrl+Alt: it types ґ, ę, € on some layouts
         if (ctrl && alt && !shift && !win && !altGr)
         {
-            Command? cmd = vk switch
-            {
-                Keys.F or Keys.L => Command.Format,
-                Keys.B => Command.Definition,
-                Keys.U => Command.Usages,
-                Keys.M => Command.Structure,
-                Keys.E => Command.Problems,
-                Keys.R => Command.Rename,
-                Keys.D => Command.DocComment,
-                Keys.Left => Command.Back,
-                Keys.Right => Command.Forward,
-                Keys.G => Command.Search,
-                Keys.H => Command.Callers,
-                Keys.J => Command.Callees,
-                _ => null,
-            };
+            Command? cmd = CommandKey(vk);
             if (cmd != null) { HideAll(); QueueCommand(cmd.Value); return true; }
         }
 
@@ -468,7 +463,7 @@ internal sealed partial class Assistant : ApplicationContext
         if (IsModifier(vk)) return false;
         if (ctrl || alt || win) { HideAll(); return false; }       // 1C shortcuts: leave them alone
         if (vk == Keys.Back) { Request(open: false); return false; } // update list / parameter info, don't open
-        if (IsCharKey(vk)) { Request(open: true); return false; }
+        if (IsCharKey(vk)) { Request(open: true); ObserveTyping(vk, shift); return false; }
         if (vk is Keys.Left or Keys.Right or Keys.Home or Keys.End)
         {
             HidePopup();
@@ -477,6 +472,7 @@ internal sealed partial class Assistant : ApplicationContext
         }
 
         HideAll(); // Up/Down without list, Enter, Delete, F-keys...
+        if (plain && vk == Keys.Return) ObserveTyping(vk, false);
         return false;
     }
 
@@ -494,9 +490,10 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void OnMouse(Point p, bool wheel)
     {
+        _shiftTaps.Reset();
         if (!wheel) { Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
         _caretCheck = true; // a click moves the caret
-        if (!wheel) Interlocked.Increment(ref _hintGen); // a hint computed for the old caret position is stale
+        Interlocked.Increment(ref _hintGen); // scrolling also invalidates the underline coordinates
         if (_hint.Visible && !_popup.Visible && !_nav.Visible) _hint.BeginInvoke(HideHint);
         if (!_popup.Visible && !_doc.Visible && !_sig.Visible && !_nav.Visible) return;
         if (_popup.Visible && _popup.Bounds.Contains(p) || _doc.Visible && _doc.Bounds.Contains(p)
@@ -614,15 +611,23 @@ internal sealed partial class Assistant : ApplicationContext
         _hintFix = null;
     }
 
-    private void ShowHint(Problem p, Rectangle caret)
+    private void ShowHint(Problem? p, Rectangle caret, string? type, Rectangle underline)
     {
-        if (!_settings.ShowProblemHint || _popup.Visible || _sig.Visible || _nav.Visible || _peekOpen || caret.IsEmpty) return;
+        if (!_settings.Enabled || _popup.Visible || _sig.Visible || _nav.Visible || _peekOpen || caret.IsEmpty) return;
         if (!EditorReader.IsConfiguratorForeground(out _)) return;
+        if (p == null || !_settings.ShowProblemHint)
+        {
+            _hintFix = null;
+            if (type != null && _settings.ShowTypeHints) _hint.ShowAbove(caret, CandidateKind.Local, type, "");
+            else HideHint();
+            return;
+        }
         _hintFix = p.Fix;
         _hintLine = p.Line;
         _hintMessage = p.Message;
         var kind = p.Severity switch { Severity.Error => CandidateKind.Error, Severity.Warning => CandidateKind.Warning, _ => CandidateKind.Hint };
-        _hint.ShowAbove(caret, kind, p.Message, p.Fix != null ? "Alt+Enter — " + p.Fix.Title : "");
+        _hint.ShowAbove(caret, kind, p.Message, p.Fix != null ? "Alt+Enter — " + p.Fix.Title : "",
+            _settings.UnderlineErrors ? underline : Rectangle.Empty);
     }
 
     private void ShowPeek(int seq, DocInfo doc, Rectangle caret)
@@ -736,7 +741,8 @@ internal sealed partial class Assistant : ApplicationContext
     }
 
     private string NavFooter() =>
-        _search == null && _navItems.All(i => i.Line < 0) ? _navTitle + "  ·  любая клавиша закрывает"
+        _search?.Symbols == true ? $"{_navTitle}  ·  {(_navFilter.Length > 0 ? _navFilter : "введите имя")}  ·  Enter — открыть  ·  Esc"
+        : _search == null && _navItems.All(i => i.Line < 0) ? _navTitle + "  ·  любая клавиша закрывает"
         : $"{_navTitle}{(_navFilter.Length > 0 ? $"  ·  фильтр: {_navFilter}" : "")}  ·  Enter — перейти"
           + (_navItems.Any(i => i.Fix != null) ? "  ·  Alt+Enter — исправить" : "") + "  ·  Esc";
 
@@ -944,6 +950,7 @@ internal sealed partial class Assistant : ApplicationContext
             if (!Fresh(seq) || (native == null && NativeCompletion.IsPopup(out _, out _, out _))) return;
         }
         if (snap == null) { Post(new RefreshResult(seq, open, Rectangle.Empty, new List<Suggestion>(), "", 0, null)); return; }
+        if (native == null && TryTyping(seq, snap)) return;
         long tRead = sw.ElapsedMilliseconds;
 
         _dirty = true;
@@ -994,7 +1001,8 @@ internal sealed partial class Assistant : ApplicationContext
         _dirty = false;
     }
 
-    private bool FastHintPending => _caretCheck && _settings.ShowProblemHint && _engine.Model is { LineCount: <= 500 };
+    private bool FastHintPending => _caretCheck && (_settings.ShowProblemHint || _settings.ShowTypeHints) &&
+        _engine.Model is { LineCount: <= 500 };
 
     /// <summary>No keystrokes for a while: bring the model up to date so the next keystroke is fast.</summary>
     private void IdleReindex()
@@ -1010,6 +1018,7 @@ internal sealed partial class Assistant : ApplicationContext
                 if (EditorReader.Read() is not { } snap) return;
                 var sw = Stopwatch.StartNew();
                 Reindex(snap);
+                RememberTyping(snap);
                 _keyTicksIndexed = last;
                 Log.Debug($"фоновая переиндексация: {sw.ElapsedMilliseconds} мс");
             }
@@ -1026,7 +1035,7 @@ internal sealed partial class Assistant : ApplicationContext
     /// <summary>Shows the problem of the caret line above it (problems come from the last idle check).</summary>
     private void CaretHint()
     {
-        if (!_settings.ShowProblemHint) return;
+        if (!_settings.ShowProblemHint && !_settings.ShowTypeHints) return;
         var model = _engine.Model;
         var probs = _problems;
         if (model == null || probs == null || !ReferenceEquals(model, _checkedModel)) return;
@@ -1034,14 +1043,22 @@ internal sealed partial class Assistant : ApplicationContext
         int seq = Volatile.Read(ref _seq), gen = Volatile.Read(ref _hintGen);
         var snap = EditorReader.Read();
         if (snap == null || !_indexedDocument.Matches(snap.Document) || snap.Before.Length == 0 && snap.After.Length == 0) return;
-        int? line = model.LocateCaretLine(ModuleModel.Normalize(snap.Before), snap.Before.Length < EditorReader.TailLength);
-        var p = line == null ? null : probs.Where(x => x.Line == line).OrderBy(x => x.Severity).ThenBy(x => x.Fix == null).FirstOrDefault();
+        string before = ModuleModel.Normalize(snap.Before);
+        if (!snap.Collapsed || model.LocateCaretLine(before, snap.Before.Length < EditorReader.TailLength) is not int line) return;
+        var p = !_settings.ShowProblemHint ? null : probs.Where(x => x.Line == line).OrderBy(x => x.Severity).ThenBy(x => x.Fix == null).FirstOrDefault();
+        int newline = before.LastIndexOf('\n');
+        int col = before.Length - newline - 1;
+        bool located = (newline >= 0 || snap.Before.Length < EditorReader.TailLength) &&
+            model.Lines[line].AsSpan().StartsWith(before.AsSpan(newline + 1), StringComparison.Ordinal);
+        var type = located && p == null && _settings.ShowTypeHints ? LocalTypeNote(model, line, col) : null;
+        var underline = located && _settings.UnderlineErrors && p is { Severity: Severity.Error or Severity.Warning }
+            ? ProblemBounds(snap, model.Lines[line], col, p.Col) : Rectangle.Empty;
         var caret = snap.CaretRect;
         PostUi(() =>
         {
-            if (p == null || !Fresh(seq) || gen != Volatile.Read(ref _hintGen)) { if (p == null) HideHint(); return; }
+            if (!Fresh(seq) || gen != Volatile.Read(ref _hintGen)) return;
             _hintDocument = snap.Document;
-            ShowHint(p, caret);
+            ShowHint(p, caret, type, underline);
         });
     }
 
@@ -1049,8 +1066,10 @@ internal sealed partial class Assistant : ApplicationContext
     private void CountProblems()
     {
         var model = _engine.Model;
-        if (model == null || ReferenceEquals(model, _checkedModel) || model.LineCount > 8000) return; // huge modules: only on Ctrl+Alt+E
-        var probs = Diagnostics.Check(model, _engine.Metadata);
+        bool unused = _settings.UnusedLocals;
+        if (model == null || (ReferenceEquals(model, _checkedModel) && unused == _checkedUnusedLocals) || model.LineCount > 8000) return;
+        var probs = Diagnostics.Check(model, _engine.Metadata, unused);
+        _checkedUnusedLocals = unused;
         _problems = probs;
         _checkedModel = model;
         int n = probs.Count;
@@ -1120,6 +1139,7 @@ internal sealed partial class Assistant : ApplicationContext
                 GoTo(def, seq, snap.Document);
                 return;
 
+            case Command.Symbols:
             case Command.Search:
             case Command.Callers:
             case Command.Callees:
@@ -1190,7 +1210,9 @@ internal sealed partial class Assistant : ApplicationContext
                 return;
 
             case Command.Problems:
-                var probs = Diagnostics.Check(model, _engine.Metadata);
+                bool unused = _settings.UnusedLocals;
+                var probs = Diagnostics.Check(model, _engine.Metadata, unused);
+                _checkedUnusedLocals = unused;
                 _checkedModel = model;
                 _problems = probs;
                 PostUi(() => { _problemCount = probs.Count; UpdateTrayState(force: true); });
@@ -1501,8 +1523,8 @@ internal sealed partial class Assistant : ApplicationContext
         Reindex(snap);
         var model = _engine.Model;
         if (model == null || !Fresh(seq)) return;
-        var problems = ReferenceEquals(model, _checkedModel) && _problems != null
-            ? _problems : Diagnostics.Check(model, _engine.Metadata);
+        var problems = ReferenceEquals(model, _checkedModel) && _problems != null && _checkedUnusedLocals == _settings.UnusedLocals
+            ? _problems : Diagnostics.Check(model, _engine.Metadata, _settings.UnusedLocals);
         var p = problems.FirstOrDefault(x =>
             x.Line == job.Line && x.Message == job.Message && x.Fix == job.Edit);
         if (p?.Fix is not { } fix) { Message(seq, "Исправление", "Проблема уже исправлена или код изменился", snap.CaretRect); return; }
@@ -1855,7 +1877,7 @@ internal sealed partial class Assistant : ApplicationContext
         expected.Matches(actual) && started == current && collapsed;
 
     /// <summary>Ends template mode and replays the keys the user typed meanwhile, in order.</summary>
-    private void FinishExpansion(DocumentId document)
+    private void FinishExpansion(DocumentId document, Func<EditorSnapshot, bool>? replayAt = null)
     {
         List<(Keys vk, bool shift)> keys;
         lock (_typeAhead) { _expanding = false; keys = new List<(Keys, bool)>(_typeAhead); _typeAhead.Clear(); }
@@ -1864,7 +1886,13 @@ internal sealed partial class Assistant : ApplicationContext
         var current = EditorReader.Read();
         if (current == null || !MayReplay(document, current.Document, _expansionSeq,
                 Volatile.Read(ref _seq), current.Collapsed)) return;
-        TextInserter.ReplayKeys(keys);
+        if (replayAt != null && !replayAt(current))
+        {
+            Log.Write($"Автовставка: позиция курсора не подтверждена, пропущено нажатий: {keys.Count}");
+            PostUi(() => _tray.ShowBalloonTip(3500, "OneCAssist", "Проверьте строку после автовставки. Позиция курсора изменилась, повтор ввода отменён.", ToolTipIcon.Warning));
+            return;
+        }
+        if (Fresh(_expansionSeq) && ReadyToType(document, 1)) TextInserter.ReplayKeys(keys);
     }
 
     protected override void ExitThreadCore()

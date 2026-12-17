@@ -644,10 +644,19 @@ internal sealed class CompletionEngine
             }
 
         // Existing candidates retain their type, parameter info and insertion behavior.
-        if (segs is { Count: 1 } && !segs[0].Call && !segs[0].Index && Live != null && _md == null &&
-            model.FindVar(segs[0].Name, method) == null &&
+        if (segs is { Count: > 0 } && !segs[0].Call && !segs[0].Index && Live != null && _md == null &&
             !Directives.IsClient(Directives.SideOf(method, model.IsFormModule)))
-            list.AddRange(Live.Members(segs[0].Name));
+        {
+            string? path = model.FindVar(segs[0].Name, method) is { } symbol
+                ? flow?.Aliases.GetValueOrDefault(symbol) : segs[0].Name;
+            if (path != null)
+            {
+                if (segs.Count == 1) list.AddRange(Live.Members(path));
+                if (segs.Count > 1) path += Chain.Key(segs)[segs[0].Name.Length..];
+                foreach (string field in Live.Attributes(path))
+                    list.Add(Field(field, "реквизит", 55, "Реквизит из дерева конфигурации", -1, 0));
+            }
+        }
 
         // 6. nothing known: every member name used in the module
         if (list.Count == 0 && allowFallback && seenHere == null)

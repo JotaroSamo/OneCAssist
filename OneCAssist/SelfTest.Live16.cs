@@ -25,6 +25,16 @@ internal static partial class SelfTest
         NotExpect(e, "", "Документы.Рек", "Реквизиты");
         NotExpect(e, "", "Документы.Нум", "Нумераторы");
         NotExpect(e, "", "Справочники.Зак", "Заказ");
+        Check(e.Live.SameAs(LiveCatalog.Parse(rows)), "дерево 1С: повторный снимок использует кэш");
+        rows.Insert(12, new("Табличные части", false, false));
+        rows.AddRange(new[] { new LiveCatalog.Row("Перечисления", true, true), new("Состояния", false, true), new("Отчеты", false, false) });
+        var expanded = LiveCatalog.Parse(rows);
+        Check(!expanded.SameAs(e.Live), "дерево 1С: изменение раздела сбрасывает кэш");
+        e.Live = expanded;
+        Expect(e, "", "Документы.Поставка.СоздатьДокумент().Це", "Цена");
+        NotExpect(e, "", "Документы.Заказ.СоздатьДокумент().Це", "Цена");
+        Expect(e, "", "Перечисления.Сос", "Состояния");
+        rows.RemoveRange(14, 3);
         rows[5] = new("Документы", false, true);
         Check(LiveCatalog.Parse(rows).Count == 1, "дерево 1С: скрытые объекты не переносятся");
         Check(!LiveCatalog.Identifier("1") && !LiveCatalog.Identifier("Поле()") &&

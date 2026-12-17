@@ -35,9 +35,13 @@ internal sealed partial class Assistant
             _scan = null;
             if (_scanOwner == owner && _settings.LiveMetadata && _engine.Metadata == null)
             {
-                _catalog = scan.GetAwaiter().GetResult();
-                _liveStatus = _catalog.Count > 0 ? $"В дереве 1С объектов: {_catalog.Count}" : "Нет доступных ветвей 1С";
-                Log.Debug(_liveStatus);
+                var latest = scan.GetAwaiter().GetResult();
+                if (!latest.SameAs(_catalog))
+                {
+                    _catalog = latest;
+                    _liveStatus = latest.Count > 0 ? $"В дереве 1С объектов: {latest.Count}" : "Нет доступных ветвей 1С";
+                    Log.Debug(_liveStatus);
+                }
             }
         }
         if (!_settings.LiveMetadata || _engine.Metadata != null || _scan != null ||

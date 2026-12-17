@@ -122,6 +122,7 @@ internal static class Preview
             m.Separator(root);
             m.Sub(root, "Внешний вид");
             var compl = m.Sub(root, "Автодополнение");
+            m.Sub(root, "Автовставка");
             m.Sub(root, "Форматирование кода");
             m.Sub(root, "Метаданные конфигурации");
             m.Sub(root, "Горячие клавиши");
@@ -130,6 +131,7 @@ internal static class Preview
             m.Action(root, "Открыть лог", () => { });
             m.Action(root, "Выход", () => { });
             var c = compl.DropDownItems;
+            m.Toggle(c, "После точки показывать список OneCAssist", () => true, _ => { });
             m.Toggle(c, "Панель описания", () => true, _ => { }, "Ctrl+Q");
             m.Toggle(c, "Подсказка параметров при вводе «(»", () => true, _ => { });
             m.Toggle(c, "Enter тоже вставляет", () => true, _ => { });
@@ -139,6 +141,9 @@ internal static class Preview
             m.Action(c, "Свои шаблоны… (открыть файл)", () => { });
             m.Separator(c);
             m.Toggle(c, "Проблема строки над курсором", () => true, _ => { }, "Alt+Enter");
+            m.Toggle(c, "Подчёркивать ошибку текущей строки", () => true, _ => { });
+            m.Toggle(c, "Тип переменной у курсора", () => true, _ => { });
+            m.Toggle(c, "Неиспользуемые локальные переменные", () => true, _ => { });
             m.ApplyTheme(theme);
             compl.Select();
 
