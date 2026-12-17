@@ -155,6 +155,7 @@ internal static partial class SelfTest
         Hints17Checks();
         Edits18Checks();
         Quality18Checks();
+        Join18Checks();
         Types14Checks();
         Check(ModuleDoc.Example("Описание\nПример: Тест();\nВозвращаемое значение: Число") == "Тест();" &&
               ModuleDoc.Returns("Возвращаемое значение: Число\nПример: Тест();") == "Число", "карточка метода: отдельный пример");
@@ -482,6 +483,11 @@ internal static partial class SelfTest
             e.SetMetadata(new MetadataIndex(cfg));
             e.SetModel(new ModuleModel(Plain));
             string b = Caret(Plain);
+            var symbols = Assistant.SymbolRows(WorkspaceIndex.WithEditors(null, Array.Empty<(string, string, string)>()),
+                e.Metadata, null, "ЗаказКлиента.Товары.Цена", () => false);
+            Check(symbols.items.Any(s => s.Text == "Цена"), "поиск колонок табличной части по пути");
+            Check(Assistant.RelatedObject(e.Model!, e.Metadata!, 0, "Справочники.Номенклатура.НайтиПоКоду(\"1\").Ед", "ЕдиницаИзмерения")?.Name == "ЕдиницыИзмерения",
+                "переход к связанному справочнику по типу ссылки");
             const string exported = "ОбщегоНазначенияСервер.ЗначениеРеквизитаОбъекта";
             var qualified = Find(e, b, "значениерекв", exported);
             Check(qualified?.Candidate.Insert == exported + "(" && qualified.Doc?.Params.Count == 2 &&

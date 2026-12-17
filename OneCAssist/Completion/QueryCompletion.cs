@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using OneCAssist.Metadata;
 
 namespace OneCAssist.Completion;
 
@@ -15,6 +16,10 @@ namespace OneCAssist.Completion;
 internal static class QueryCompletion
 {
     private const RegexOptions RO = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private static readonly Regex JoinTable = new($@"\b(?<keyword>ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+(?<class>{Id})\s*\.\s*(?<table>{Id})\s+(?:КАК|AS)\s+(?<alias>{Id})\b", RO | RegexOptions.NonBacktracking);
+    private static readonly Regex JoinTail = new($@"^\s+(?:ПО|ON)\s+(?<alias>{Id})\s*$", RO | RegexOptions.NonBacktracking);
+    private static readonly Regex JoinScope = new(@"\b(?:ВЫБРАТЬ|SELECT)\b", RO);
+    private static readonly Regex JoinOperators = new(@"\b(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\b", RO);
     private const string Id = @"[\p{L}_][\p{L}\p{Nd}_]*";
     private static readonly Regex QueryWordRx = new(@"\b(ВЫБРАТЬ|SELECT|ПОМЕСТИТЬ|УНИЧТОЖИТЬ)\b", RO);
     // Класс.Объект[.Вирт](параметры) КАК Псевдоним; the class of the first segment is checked in Aliases.
@@ -306,6 +311,8 @@ internal static class QueryCompletion
                 }
                 if (path != null)
                 {
+                    if (names.Count == 1 && ctx.DotIndex > start)
+                        OfferJoin(list, queryText[start..ctx.DotIndex], statement, md!);
                     foreach (var (f, type, desc) in md!.QueryFields(path)) list.Add(FieldCandidate(f, type, desc, path));
                     return list;
                 }
@@ -452,6 +459,58 @@ internal static class QueryCompletion
             Detail = type.Length > 0 ? ": " + MetadataIndex.Short(type) : "", Bonus = 50,
             Doc = () => new DocInfo { Sig = new SigParts { Name = name, Returns = type }, Subtitle = "Поле · " + path, Body = desc },
         };
+
+    // Restrict predicates to the direct ON clause of the latest join. The normal
+    // field pool remains available even when scopes or reference types conflict.
+    private static void OfferJoin(List<Candidate> list, string head, string statement, MetadataIndex md)
+    {
+        if (statement.Length > 24000 || statement.Contains('"') || JoinScope.Count(statement) != 1) return;
+        var matches = JoinTable.Matches(head);
+        if (matches.Count < 2 || matches.Count != JoinOperators.Count(head)) return;
+        var last = matches[^1];
+        if (last.Groups["keyword"].Value.ToUpperInvariant() is not ("СОЕДИНЕНИЕ" or "JOIN") ||
+            JoinTail.Match(head[(last.Index + last.Length)..]) is not { Success: true } tail) return;
+        string alias = tail.Groups["alias"].Value;
+        var tables = new Dictionary<string, MdObject>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match source in matches)
+        {
+            string cls = source.Groups["class"].Value;
+            string name = source.Groups["table"].Value;
+            var group = md.Config.Objects.FirstOrDefault(g => MetadataIndex.KindTitle(g.Key).Equals(cls, StringComparison.OrdinalIgnoreCase));
+            if (group.Value == null || !group.Value.TryGetValue(name, out var obj) ||
+                !tables.TryAdd(source.Groups["alias"].Value, obj)) return;
+        }
+        if (!tables.TryGetValue(alias, out var left)) return;
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match source in JoinTable.Matches(statement))
+            if (!known.Add(source.Groups["alias"].Value)) return;
+        foreach (Match source in TempSourceRx.Matches(statement))
+            if (!known.Add(source.Groups["a"].Value)) return;
+        string joined = last.Groups["alias"].Value;
+        var conditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (other, right) in tables)
+        {
+            if (other.Equals(alias, StringComparison.OrdinalIgnoreCase) || left == right ||
+                !(joined.Equals(alias, StringComparison.OrdinalIgnoreCase) || other == joined)) continue;
+            foreach (string field in References(left, right)) conditions.Add($"{field} = {other}.Ссылка");
+            foreach (string field in References(right, left)) conditions.Add($"Ссылка = {other}.{field}");
+        }
+        if (conditions.Count != 1) return;
+        string condition = conditions.Single();
+        list.Add(new Candidate(condition, CandidateKind.QueryField)
+        {
+            Bonus = 85, Detail = "условие связи",
+            Doc = () => new DocInfo { Title = alias + "." + condition, Subtitle = "Соединение по типу ссылки из метаданных" },
+        });
+
+        static IEnumerable<string> References(MdObject source, MdObject target)
+        {
+            string path = MetadataIndex.KindTitle(target.Kind) + "." + target.Name;
+            foreach (var field in source.Attributes.Concat(source.Dimensions).Concat(source.Resources))
+                if (field.Types.Count == 1 && string.Equals(MetadataIndex.QueryPathOfRef(field.Types[0]), path, StringComparison.OrdinalIgnoreCase))
+                    yield return field.Name;
+        }
+    }
 
     private static string ClassName(string word, MetadataIndex? md)
     {

@@ -654,7 +654,7 @@ internal sealed class CompletionEngine
                 if (segs.Count == 1) list.AddRange(Live.Members(path));
                 if (segs.Count > 1) path += Chain.Key(segs)[segs[0].Name.Length..];
                 foreach (string field in Live.Attributes(path))
-                    list.Add(Field(field, "реквизит", 55, "Реквизит из дерева конфигурации", -1, 0));
+                    list.Add(Field(field, "дерево 1С", 55, "Реквизит или табличная часть из дерева конфигурации", -1, 0));
             }
         }
 

@@ -1140,6 +1140,11 @@ internal sealed partial class Assistant : ApplicationContext
                         PostUi(() => ShowPeek(seq, doc, caret));
                         return;
                     }
+                    if (md != null && RelatedObject(model, md, line, snap.Before, word) is { } related)
+                    {
+                        OpenRelated(related, md, snap, seq);
+                        return;
+                    }
                     Message(seq, "Перейти к определению", md == null
                         ? $"«{word}» — член другого модуля. Подключите выгрузку конфигурации (меню → Метаданные), чтобы смотреть код общих модулей"
                         : $"«{word}»: код не найден в выгрузке (смотрю общие модули и модули менеджеров)", caret);

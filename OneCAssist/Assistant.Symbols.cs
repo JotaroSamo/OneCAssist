@@ -50,7 +50,8 @@ internal sealed partial class Assistant
         QueueCommand(Command.Symbols);
     }
 
-    private readonly record struct Symbol(string Name, string Origin, int Row, string[]? Lines, MdObject? Object)
+    private readonly record struct Symbol(string Name, string Origin, int Row, string[]? Lines, MdObject? Object,
+        string? Kind = null, MdAttribute? Field = null)
     {
         public NavItem Item()
         {
@@ -71,6 +72,13 @@ internal sealed partial class Assistant
                     .Select(a => a.Name).Concat(obj.TabularSections.Select(s => s.Name))
                     .Concat(obj.ExportMethods.Select(m => m.Name + "()")).Take(12));
             }
+            if (Kind != null)
+            {
+                doc.Subtitle = Kind + " · " + (Object == null ? "Дерево 1С" : "Выгрузка конфигурации");
+                doc.Body = Field == null ? Origin : string.Join("\n", new[] { Field.Synonym, Field.Comment,
+                    string.Join(", ", Field.Types) }.Where(s => s.Length > 0));
+                doc.Code = null;
+            }
             return new NavItem(0, 0, Name, Origin, CandidateKind.Metadata, Preview: doc);
         }
     }
@@ -83,9 +91,25 @@ internal sealed partial class Assistant
             foreach (var (file, name, row, lines) in index.Headers(cancelled))
                 yield return new(name, file, row, lines, null);
             if (md != null)
-                foreach (var obj in md.Config.All) yield return new(obj.Name, MetadataIndex.KindTitle(obj.Kind), 0, null, obj);
+                foreach (var obj in md.Config.All)
+                {
+                    string kind = MetadataIndex.KindTitle(obj.Kind);
+                    string path = kind + "." + obj.Name;
+                    yield return new(obj.Name, kind, 0, null, obj);
+                    foreach (var field in obj.Attributes.Concat(obj.Dimensions).Concat(obj.Resources))
+                        yield return new(field.Name, path, 0, null, obj, "Поле", field);
+                    foreach (var table in obj.TabularSections)
+                    {
+                        yield return new(table.Name, path, 0, null, obj, "Табличная часть");
+                        foreach (var column in table.Attributes)
+                            yield return new(column.Name, path + "." + table.Name, 0, null, obj, "Колонка", column);
+                    }
+                }
             else if (catalog != null)
+            {
                 foreach (var (group, name) in catalog.Objects) yield return new(name, group, 0, null, null);
+                foreach (var (path, name, kind) in catalog.Children) yield return new(name, path, 0, null, null, kind);
+            }
         }
 
         // Keep only the best matches; an exact name may occur after thousands of prefixes.
@@ -98,6 +122,7 @@ internal sealed partial class Assistant
             int score = Score(symbol.Name, filter);
             if (score == 0 && swapped is { Length: > 0 }) score = Score(symbol.Name, swapped);
             if (score == 0 && symbol.Origin.Contains(filter, StringComparison.OrdinalIgnoreCase)) score = 1;
+            if (score == 0 && filter.Contains('.') && (symbol.Origin + "." + symbol.Name).Contains(filter, StringComparison.OrdinalIgnoreCase)) score = 2;
             if (score == 0) continue;
             best.Enqueue(symbol, (score, -count++));
             if (best.Count > 500) best.Dequeue();
