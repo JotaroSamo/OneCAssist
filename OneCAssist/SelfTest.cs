@@ -155,6 +155,7 @@ internal static partial class SelfTest
         Hints17Checks();
         Edits18Checks();
         Extraction19Checks();
+        Navigation20Checks();
         Quality18Checks();
         Settings18Checks();
         Join18Checks();

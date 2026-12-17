@@ -1135,8 +1135,18 @@ internal sealed partial class Assistant : ApplicationContext
         var model = _engine.Model;
         if (model == null || !Fresh(seq)) return;
         bool atStart = snap.Before.Length < EditorReader.TailLength;
-        int? line = model.LocateCaretLine(ModuleModel.Normalize(snap.Before), atStart);
-        var (word, afterDot) = Navigation.WordAt(snap.Before, snap.After);
+        string beforeCommand = ModuleModel.Normalize(snap.Before);
+        if (!atStart && cmd is Command.Definition or Command.Usages or Command.Rename)
+        {
+            // Explicit navigation must distinguish identical tails in different methods.
+            if (EditorReader.ReadPrefix(snap) is not { } raw || !Fresh(seq)) return;
+            string prefix = ModuleModel.Normalize(raw);
+            if (!Navigation.ValidPrefix(model, prefix, beforeCommand)) return;
+            beforeCommand = prefix;
+            atStart = true;
+        }
+        int? line = model.LocateCaretLine(beforeCommand, atStart);
+        var (word, afterDot) = Navigation.WordAt(beforeCommand, snap.After);
         var caret = snap.CaretRect;
 
         switch (cmd)
@@ -1166,7 +1176,7 @@ internal sealed partial class Assistant : ApplicationContext
                         : $"«{word}»: код не найден в выгрузке (смотрю общие модули и модули менеджеров)", caret);
                     return;
                 }
-                var def = Navigation.Definition(model, line, word, afterDot);
+                var def = Navigation.Definition(model, line, word, afterDot, CaretCol(beforeCommand));
                 if (def == null) { Message(seq, "Перейти к определению", $"«{word}» не объявлено в этом модуле", caret); return; }
                 GoTo(def, seq, snap.Document);
                 return;
@@ -1196,14 +1206,14 @@ internal sealed partial class Assistant : ApplicationContext
                     Message(seq, "Переименовать", afterDot ? $"«{word}» — член другого объекта: переименовать можно только имена этого модуля" : "Поставьте курсор на имя", caret);
                     return;
                 }
-                int rcol = CaretCol(snap.Before);
+                int rcol = CaretCol(beforeCommand);
                 if (line == null || !Navigation.Usages(model, line, word, false)
                     .Any(u => u.Line == line && u.Col <= rcol && rcol <= u.Col + word.Length))
                 { Message(seq, "Переименовать", "Поставьте курсор на имя в коде модуля", caret); return; }
                 var rdef = Navigation.Definition(model, line, word, false);
                 if (rdef == null) { Message(seq, "Переименовать", $"«{word}» не объявлено в этом модуле: переименовать можно переменную, параметр или метод модуля", caret); return; }
                 var rv = model.FindVar(word, model.MethodAt(line));
-                var rm = rv == null ? model.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase)) : null;
+                var rm = rv == null ? model.FindMethod(word) : null;
                 int rcount = Navigation.RenameCount(model, line, word);
                 string rscope = rv is { Method: { } rmm } ? $"методе {rmm.Name}" : "модуле";
                 PostUi(() => ShowRename(seq, word, line, rcol, rcount, rscope, rm?.Export == true, caret, snap.Document, model.Lines));
@@ -1227,9 +1237,11 @@ internal sealed partial class Assistant : ApplicationContext
 
             case Command.Usages:
                 if (word.Length == 0) { Message(seq, "Использования", "Поставьте курсор на имя", caret); return; }
-                var uses = Navigation.Usages(model, line, word, afterDot);
+                int usageCol = CaretCol(beforeCommand);
+                var uses = Navigation.Usages(model, line, word, afterDot, usageCol);
                 if (uses.Count == 0) { Message(seq, "Использования", $"«{word}» в коде модуля не используется", caret); return; }
-                int cur = Math.Max(0, uses.FindIndex(u => u.Line == line));
+                int cur = uses.FindIndex(u => u.Line == line && u.Col <= usageCol && usageCol <= u.Col + word.Length);
+                if (cur < 0) cur = Math.Max(0, uses.FindIndex(u => u.Line == line));
                 PostUi(() => ShowNav(seq, $"Использования «{word}»: {uses.Count}", uses, caret, cur, snap.Document));
                 return;
 

@@ -29,6 +29,21 @@ internal static class EngineBenchmark
             clock.Restart();
             _ = Diagnostics.Check(model);
             double diagnostics = clock.Elapsed.TotalMilliseconds;
+            const int lookups = 10000;
+            // Warm up the lookup loop before timing it, including tiered compilation.
+            for (int i = 0; i < lookups; i++)
+                _ = model.FindMethod(model.MethodAt((i * 37) % model.LineCount)!.Name);
+            clock.Restart();
+            for (int i = 0; i < lookups; i++)
+            {
+                var method = model.MethodAt((i * 37) % model.LineCount);
+                if (method == null || model.FindMethod(method.Name) != method)
+                {
+                    Console.WriteLine("Ошибка поиска метода по строке или имени");
+                    return 1;
+                }
+            }
+            double navigation = clock.Elapsed.TotalMilliseconds;
             var samples = new double[100];
             if (!engine.Query(tail, context, false).Any(m => m.Candidate.Text == "Добавить"))
             {
@@ -45,7 +60,8 @@ internal static class EngineBenchmark
             long perCall = (GC.GetAllocatedBytesForCurrentThread() - start) / samples.Length;
             Array.Sort(samples);
             Console.WriteLine($"{model.LineCount} строк. Индекс {build:F1} мс, выделено {indexBytes / 1048576.0:F2} МиБ. " +
-                $"Диагностика {diagnostics:F1} мс. Подсказки p50 {samples[49]:F3} мс, p95 {samples[94]:F3} мс, {perCall / 1024.0:F1} КиБ/вызов.");
+                $"Диагностика {diagnostics:F1} мс. Поиск методов ({lookups}) {navigation:F2} мс. " +
+                $"Подсказки p50 {samples[49]:F3} мс, p95 {samples[94]:F3} мс, {perCall / 1024.0:F1} КиБ/вызов.");
         }
         return 0;
     }

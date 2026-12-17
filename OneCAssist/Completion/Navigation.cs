@@ -33,6 +33,7 @@ internal static class Navigation
     /// <summary>Whole-word occurrences of <paramref name="word"/> in code (not in strings or comments) of a line.</summary>
     public static IEnumerable<(int col, bool afterDot)> Occurrences(string code, string word)
     {
+        if (word.Length == 0) yield break;
         int i = 0;
         while ((i = code.IndexOf(word, i, StringComparison.OrdinalIgnoreCase)) >= 0)
         {
@@ -49,11 +50,11 @@ internal static class Navigation
     }
 
     /// <summary>Where the identifier is declared: variable, parameter or method of this module; null if not here.</summary>
-    public static NavItem? Definition(ModuleModel m, int? caretLine, string word, bool afterDot)
+    public static NavItem? Definition(ModuleModel m, int? caretLine, string word, bool afterDot, int? caretCol = null)
     {
         if (word.Length == 0 || afterDot) return null;
         var method = m.MethodAt(caretLine);
-        if (m.FindVar(word, method) is { } v)
+        if (m.FindVar(word, method) is { } v && !CallAt(m, caretLine, caretCol, word))
         {
             int line = v.Kind == VarKind.Param ? v.Method!.StartLine : v.Line;
             if (v.Kind == VarKind.Param)
@@ -73,21 +74,22 @@ internal static class Navigation
             }
             return Item(m, line, ColOf(m, line, word), DescribeVarKind(v), KindOf(v));
         }
-        var mi = m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase));
+        var mi = m.FindMethod(word);
         if (mi != null) return Item(m, mi.StartLine, ColOf(m, mi.StartLine, word), mi.IsFunction ? "функция" : "процедура", CandidateKind.Method);
         return null;
     }
 
     /// <summary>All uses of the identifier: a local variable within its method, anything else in the whole module.</summary>
-    public static List<NavItem> Usages(ModuleModel m, int? caretLine, string word, bool afterDot)
+    public static List<NavItem> Usages(ModuleModel m, int? caretLine, string word, bool afterDot, int? caretCol = null)
     {
         var res = new List<NavItem>();
         if (word.Length == 0) return res;
         var method = m.MethodAt(caretLine);
         int from = 0, to = m.LineCount - 1;
-        var v = afterDot ? null : m.FindVar(word, method);
+        bool callsOnly = !afterDot && CallAt(m, caretLine, caretCol, word);
+        var v = afterDot || callsOnly ? null : m.FindVar(word, method);
         if (v is { Method: { } vm }) { from = vm.StartLine; to = vm.EndLine; }
-        var def = Definition(m, caretLine, word, afterDot);
+        var def = Definition(m, caretLine, word, afterDot, caretCol);
         for (int li = from; li <= to; li++)
             foreach (var (col, dot) in Occurrences(m.CodeLine(li), word))
             {
@@ -108,10 +110,37 @@ internal static class Navigation
                 if (member != afterDot || AfterNew(code, col)) continue;
                 bool isDef = def != null && def.Line == li && def.Col == col;
                 var owner = m.MethodAt(li);
+                // Event subscription statements reference local methods without parentheses.
+                if (!isDef && (v != null || callsOnly) && FollowedByCall(m, li, col + word.Length) != callsOnly &&
+                    (v != null || def == null || m.FindVar(word, owner) != null)) continue;
+                // A parameter or explicit local can shadow the module variable in another method.
+                if (v is { Method: null } && owner != null && m.FindVar(word, owner) != v) continue;
                 string where = isDef ? "объявление" : owner != null ? owner.Name : "модуль";
                 res.Add(Item(m, li, col, where, isDef ? CandidateKind.Keyword : afterDot ? CandidateKind.Field : CandidateKind.Local));
             }
         return res;
+    }
+
+    internal static bool ValidPrefix(ModuleModel model, string prefix, string tail) =>
+        prefix.EndsWith(tail, StringComparison.Ordinal) && model.Text.StartsWith(prefix, StringComparison.Ordinal);
+
+    private static bool CallAt(ModuleModel model, int? line, int? column, string word)
+    {
+        if (line is not int li || column is not int pos) return false;
+        foreach (var (col, _) in Occurrences(model.CodeLine(li), word))
+            if (pos >= col && pos <= col + word.Length) return FollowedByCall(model, li, col + word.Length);
+        return false;
+    }
+
+    // CodeLine removes comments. An opening parenthesis can follow on another line.
+    private static bool FollowedByCall(ModuleModel model, int line, int end)
+    {
+        for (; line < model.LineCount; line++, end = 0)
+        {
+            var tail = model.CodeLine(line).AsSpan(end).TrimStart();
+            if (!tail.IsEmpty) return tail[0] == '(';
+        }
+        return false;
     }
 
     /// <summary>"Новый Запрос": the type name, not the variable Запрос.</summary>
@@ -185,13 +214,13 @@ internal static class Navigation
         if (newName == word) return (null, "Имя не изменилось");
         var method = m.MethodAt(caretLine);
         var v = m.FindVar(word, method);
-        var mi = v == null ? m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase)) : null;
+        var mi = v == null ? m.FindMethod(word) : null;
         bool sameName = newName.Equals(word, StringComparison.OrdinalIgnoreCase); // only the case changes
         if (!sameName)
         {
             if (v is { Method: { } vm } && vm.Vars.ContainsKey(newName) || v != null && m.ModuleVars.ContainsKey(newName) && v.Method == null)
                 return (null, $"«{newName}» уже есть в этой области");
-            if (m.Methods.Any(x => x.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)) && (mi != null || v?.Method == null))
+            if (m.FindMethod(newName) != null && (mi != null || v?.Method == null))
                 return (null, $"Метод «{newName}» уже есть в модуле");
             if (v is { Method: { } owner } && m.FindVar(newName, owner) is { } clash && clash.Method == null)
                 return (null, $"«{newName}» — переменная модуля: локальная перекроет её");
@@ -249,8 +278,10 @@ internal static class Navigation
                 starts[li] = code.Length;
                 code.Append(m.CodeLine(li)).Append('\n');
             }
-            foreach (Match match in HandlerArgRx.Matches(code.ToString()))
+            string masked = code.ToString();
+            foreach (Match match in HandlerArgRx.Matches(masked))
             {
+                if (masked.AsSpan(0, match.Index).TrimEnd() is [.., '.']) continue;
                 var name = match.Groups["name"];
                 if (name.Length != word.Length) continue;
                 int li = Array.BinarySearch(starts, name.Index);
@@ -267,7 +298,7 @@ internal static class Navigation
     public static int RenameCount(ModuleModel m, int? caretLine, string word)
     {
         var v = m.FindVar(word, m.MethodAt(caretLine));
-        var mi = v == null ? m.Methods.FirstOrDefault(x => x.Name.Equals(word, StringComparison.OrdinalIgnoreCase)) : null;
+        var mi = v == null ? m.FindMethod(word) : null;
         return RenameHits(m, caretLine, word, v, mi).Count;
     }
 

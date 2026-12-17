@@ -18,6 +18,14 @@ internal static partial class SelfTest
         Check(Handler(" // ОписаниеОповещения(\"Рассчитать\", ЭтотОбъект)\n А = \"Рассчитать\";")?.Count == 1,
             "переименование: комментарии и обычные строки");
         const string start = "Процедура Тест()\n Сумма = 1;\n";
+        Check(Handler(" Другой. // внешний объект\n ПодключитьОбработчикОжидания(\"Рассчитать\", 1);")?.Count == 1 &&
+              Handler(" ПодключитьОбработчикОжидания(\"Рассчитать\", 1);")?.Count == 2,
+            "переименование: обработчик чужого объекта после переноса");
+        var shadow = new ModuleModel("Процедура Тест(Строка)\n Сообщить(Строка(123) + Строка);\n А = Строка // вызов\n (42);" + footer);
+        Check(Navigation.Rename(shadow, 0, "Строка", false, "Текст").plan is { Count: 2 } safe &&
+              safe.NewLines[1] == " Сообщить(Строка(123) + Текст);" &&
+              Navigation.RenameCount(shadow, 0, "Строка") == 2,
+            "переименование: одноимённая функция с переносом и без него");
         var m = new ModuleModel(start + " Цена = Объект.\n Сумма + Сумма;" + footer);
         var plan = Navigation.Rename(m, 1, "Сумма", false, "Итог").plan;
         Check(plan is { Count: 2 } && plan.NewLines[2] == " Сумма + Итог;", "переименование: реквизит после переноса");

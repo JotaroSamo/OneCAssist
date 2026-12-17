@@ -100,6 +100,7 @@ internal sealed partial class ModuleModel
     private readonly int[] _lineStart;
 
     public readonly List<MethodInfo> Methods = new();
+    private readonly Dictionary<string, MethodInfo> _methodsByName = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, VarInfo> ModuleVars = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, int> Words = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, int> WordFirstLine = new(StringComparer.OrdinalIgnoreCase);
@@ -275,6 +276,7 @@ internal sealed partial class ModuleModel
                 mi.Vars[t] = v;
             }
             Methods.Add(mi);
+            _methodsByName.TryAdd(mi.Name, mi); // Keep the first declaration in incomplete or conditional code.
             i = mi.EndLine;
         }
     }
@@ -555,8 +557,23 @@ internal sealed partial class ModuleModel
         return null;
     }
 
-    public MethodInfo? MethodAt(int? line) =>
-        line is int l ? Methods.FirstOrDefault(m => l >= m.StartLine && l <= m.EndLine) : null;
+    internal MethodInfo? FindMethod(string name) => _methodsByName.GetValueOrDefault(name);
+
+    public MethodInfo? MethodAt(int? line)
+    {
+        if (line is not int target) return null;
+        // ParseMethods advances past each body, so intervals are ordered and disjoint.
+        int lo = 0, hi = Methods.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            var method = Methods[mid];
+            if (target < method.StartLine) hi = mid - 1;
+            else if (target > method.EndLine) lo = mid + 1;
+            else return method;
+        }
+        return null;
+    }
 
     public VarInfo? FindVar(string name, MethodInfo? m) =>
         m != null && m.Vars.TryGetValue(name, out var v) ? v : ModuleVars.GetValueOrDefault(name);
