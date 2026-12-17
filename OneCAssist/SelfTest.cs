@@ -153,6 +153,8 @@ internal static partial class SelfTest
         Search17Checks();
         Typing17Checks();
         Hints17Checks();
+        Edits18Checks();
+        Quality18Checks();
         Types14Checks();
         Check(ModuleDoc.Example("Описание\nПример: Тест();\nВозвращаемое значение: Число") == "Тест();" &&
               ModuleDoc.Returns("Возвращаемое значение: Число\nПример: Тест();") == "Число", "карточка метода: отдельный пример");

@@ -426,6 +426,13 @@ internal sealed partial class Assistant : ApplicationContext
             return true;
         }
         bool altGr = Native.IsDown(Native.VK_RMENU); // AltGr arrives as Ctrl+Alt: it types ґ, ę, € on some layouts
+        if (!altGr && HandleEditKey(vk, ctrl, alt, shift, win)) return true;
+        if (ctrl && alt && shift && !win && !altGr && vk == Keys.E)
+        {
+            HideAll();
+            QueueWorker(PreviewQuality);
+            return true;
+        }
         if (ctrl && alt && !shift && !win && !altGr)
         {
             Command? cmd = CommandKey(vk);
@@ -527,6 +534,7 @@ internal sealed partial class Assistant : ApplicationContext
     /// <summary>Keys while the navigation list is open: arrows move, letters filter, Enter jumps, Esc closes.</summary>
     private bool HandleNavKey(Keys vk, bool ctrl, bool alt, bool win, bool shift)
     {
+        if (_batch != null) return HandleBatchKey(vk, ctrl, alt, win);
         if (IsModifier(vk)) return false;
         if (_previewPlan != null)
         {
@@ -595,6 +603,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void HideNav()
     {
+        _batch = null;
         _search = null;
         Interlocked.Increment(ref _filterGen);
         if (_nav.Visible) _nav.Hide();
@@ -704,6 +713,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void ShowNav(int seq, string title, List<NavItem> items, Rectangle caret, int select = 0, DocumentId document = default, SearchSession? search = null)
     {
         if (seq != Volatile.Read(ref _seq)) return;
+        _batch = null;
         if (!_settings.Enabled || !EditorReader.IsConfiguratorForeground(out _) || caret.IsEmpty) return;
         HidePopup();
         HideHint();
@@ -766,6 +776,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void NavAccept(Suggestion s)
     {
         if (!_nav.Visible || !ReferenceEquals(_nav.Selected, s)) return;
+        if (_batch != null) return;
         if (_previewPlan != null) { ToggleRename(s.Candidate.Index); return; }
         if (_renaming) return;
         if (_search != null && _shownFilter != _navFilter) return;

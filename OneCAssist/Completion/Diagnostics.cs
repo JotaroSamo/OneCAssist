@@ -85,6 +85,7 @@ internal static class Diagnostics
             Semicolons(m, res);
             SemanticDiagnostics.Check(m, res, md);
             RepeatedQueries(m, res);
+            QualityChecks.Check(m, res);
             if (md != null) QueryChecks.Check(m, md, res);
         }
         catch (Exception ex) { Log.Debug("diagnostics: " + ex.Message); }
