@@ -114,6 +114,22 @@ internal sealed class Theme
             DocBack = H("#000000"), DocTitle = H("#FFFFFF"), DocText = H("#FFFFFF"), DocMuted = H("#C0C0C0"), CodeBack = H("#101010"), CodeText = H("#FFFF00"),
             Keyword = H("#FFFF00"), Function = H("#00FF00"), Type = H("#00FFFF"), Method = H("#00FF00"), Variable = H("#FF80FF"), Property = H("#FF80FF"), Field = H("#FFFFFF"),
         },
+        new Theme
+        {
+            Name = "Visual Studio · Синяя",
+            Back = H("#F5F7FE"), Border = H("#8297BA"), Text = H("#1E2638"), SelBack = H("#C7DCF7"), SelText = H("#091C3B"),
+            Match = H("#004FA4"), Muted = H("#526384"),
+            DocBack = H("#FFFFFF"), DocTitle = H("#1A355A"), DocText = H("#263447"), DocMuted = H("#50617C"), CodeBack = H("#EAF0FA"), CodeText = H("#8C3A10"),
+            Keyword = H("#294CB6"), Function = H("#733991"), Type = H("#007676"), Method = H("#793697"), Variable = H("#245593"), Property = H("#37659B"), Field = H("#176749"),
+        },
+        new Theme
+        {
+            Name = "Rider · Ночная",
+            Back = H("#202331"), Border = H("#444D68"), Text = H("#E3E7F5"), SelBack = H("#453A75"), SelText = H("#FFFFFF"),
+            Match = H("#8DD9FF"), Muted = H("#A5ABC4"),
+            DocBack = H("#25293A"), DocTitle = H("#E6EAFE"), DocText = H("#D3D7E8"), DocMuted = H("#ABB0C7"), CodeBack = H("#171A26"), CodeText = H("#9FDEAE"),
+            Keyword = H("#E79A70"), Function = H("#7FB7FF"), Type = H("#52D3C4"), Method = H("#8CAEFF"), Variable = H("#D699EF"), Property = H("#D699EF"), Field = H("#D6C185"),
+        },
     };
 
     public static Theme ByName(string? name) => All.Find(t => t.Name == name) ?? All[0];

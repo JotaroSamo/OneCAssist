@@ -155,7 +155,17 @@ internal static partial class SelfTest
         Hints17Checks();
         Edits18Checks();
         Quality18Checks();
+        Settings18Checks();
         Join18Checks();
+        Check(Assistant.StableTag("v1.8.0") == new Version(1, 8, 0) && Assistant.StableTag("v1.8.1-beta") == null &&
+            Assistant.StableTag("v1.2") == null, "обновления: стабильный тег");
+        var arg = new SignatureInfo { Sig = new SigParts { Params = SigParts.ParseParams("Знач Путь, [Код = 0]") } };
+        Check(UI.ParameterForm.Label(arg, "\nА") == "Путь" && UI.ParameterForm.Label(arg, "текст") == null,
+            "параметр у каретки: свободная область строки");
+        arg.Active = 1;
+        Check(UI.ParameterForm.Label(arg, "") == "Код", "параметр у каретки: значение по умолчанию");
+        Check(UI.ParameterForm.Label(arg, ");\r\n") == "Код" && UI.ParameterForm.Label(arg, ") + Х") == null,
+            "параметр у каретки: подпись за закрывающей скобкой");
         Types14Checks();
         Check(ModuleDoc.Example("Описание\nПример: Тест();\nВозвращаемое значение: Число") == "Тест();" &&
               ModuleDoc.Returns("Возвращаемое значение: Число\nПример: Тест();") == "Число", "карточка метода: отдельный пример");

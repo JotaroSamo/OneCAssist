@@ -309,6 +309,25 @@ internal static class EditorReader
         catch { return ""; }
     }
 
+    internal static Rectangle ArgumentLabelAnchor(EditorSnapshot snap)
+    {
+        if (!snap.After.StartsWith(')')) return snap.CaretRect;
+        try
+        {
+            int count = snap.After.StartsWith(");", StringComparison.Ordinal) ? 2 : 1;
+            var ranges = snap.Pattern.GetSelection();
+            if (ranges.Length != 1) return Rectangle.Empty;
+            var range = ranges[0].Clone();
+            range.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, count);
+            if (range.GetText(-1) != snap.After[..count]) return Rectangle.Empty;
+            var rects = range.GetBoundingRectangles();
+            if (rects.Length != 1 || Math.Abs(rects[0].Top - snap.CaretRect.Top) > 2 ||
+                Math.Abs(rects[0].Left - snap.CaretRect.Left) > 2) return Rectangle.Empty;
+            return new Rectangle((int)Math.Ceiling(rects[0].Right), snap.CaretRect.Y, 1, snap.CaretRect.Height);
+        }
+        catch { return Rectangle.Empty; }
+    }
+
     private static int CharWidth(TextPatternRange caret)
     {
         try
