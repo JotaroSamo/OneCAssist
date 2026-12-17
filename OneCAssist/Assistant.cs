@@ -196,7 +196,7 @@ internal sealed partial class Assistant : ApplicationContext
         m.Toggle(typing, "Закрывать блоки по Enter", () => _settings.AutoBlocks, v => { _settings.AutoBlocks = v; Changed(); });
 
         var fmt = m.Sub(root, "Форматирование кода").DropDownItems;
-        m.Info(fmt, () => "Метод под курсором или выделение", "Ctrl+Alt+F");
+        m.Info(fmt, () => "Метод под курсором или выделение  ·  " + Shortcut(0));
         m.Separator(fmt);
         m.Toggle(fmt, "Регистр ключевых слов (если → Если)", () => _settings.KeywordCase, v => { _settings.KeywordCase = v; Changed(); });
         m.Toggle(fmt, "Выравнивать «=» в блоках присваиваний", () => _settings.AlignAssignments, v => { _settings.AlignAssignments = v; Changed(); });
@@ -218,17 +218,8 @@ internal sealed partial class Assistant : ApplicationContext
         m.Toggle(keys, "Переход к определению по F12", () => _settings.DefinitionOnF12,
             v => { _settings.DefinitionOnF12 = v; Changed(); });
         m.Info(keys, () => "Вызвать список подсказок", "Ctrl+Alt+Space");
-        m.Info(keys, () => "Форматировать метод / выделение", "Ctrl+Alt+F");
-        m.Info(keys, () => "Перейти к определению", "Ctrl+Alt+B");
-        m.Info(keys, () => "Найти использования", "Ctrl+Alt+U");
-        m.Info(keys, () => "Структура модуля (методы)", "Ctrl+Alt+M");
+        AddCommandKeys(m, keys);
         m.Info(keys, () => "Назад / вперёд", "Ctrl+Alt+← / →");
-        m.Info(keys, () => "Поиск в выгрузке", "Ctrl+Alt+G");
-        m.Info(keys, () => "Кто вызывает метод", "Ctrl+Alt+H");
-        m.Info(keys, () => "Что вызывает метод", "Ctrl+Alt+J");
-        m.Info(keys, () => "Переименовать", "Ctrl+Alt+R");
-        m.Info(keys, () => "Описание метода (комментарий)", "Ctrl+Alt+D");
-        m.Info(keys, () => "Проблемы в модуле", "Ctrl+Alt+E");
         m.Info(keys, () => "Исправить проблему строки", "Alt+Enter");
         m.Info(keys, () => "Описание вкл/выкл (в списке)", "Ctrl+Q");
 
@@ -346,7 +337,7 @@ internal sealed partial class Assistant : ApplicationContext
         _tray.Icon = _icons[state];
         _tray.Text = state switch
         {
-            TrayState.Active when _problemCount > 0 => $"OneCAssist {Program.Version} — активен · проблем: {_problemCount} (Ctrl+Alt+E)",
+            TrayState.Active when _problemCount > 0 => $"OneCAssist {Program.Version} — активен · проблем: {_problemCount} ({Shortcut(4)})",
             TrayState.Active => $"OneCAssist {Program.Version} — активен в Конфигураторе",
             TrayState.Idle => $"OneCAssist {Program.Version} — ждёт Конфигуратор",
             _ => $"OneCAssist {Program.Version} — на паузе",
@@ -437,22 +428,7 @@ internal sealed partial class Assistant : ApplicationContext
         bool altGr = Native.IsDown(Native.VK_RMENU); // AltGr arrives as Ctrl+Alt: it types ґ, ę, € on some layouts
         if (ctrl && alt && !shift && !win && !altGr)
         {
-            Command? cmd = vk switch
-            {
-                Keys.F or Keys.L => Command.Format,
-                Keys.B => Command.Definition,
-                Keys.U => Command.Usages,
-                Keys.M => Command.Structure,
-                Keys.E => Command.Problems,
-                Keys.R => Command.Rename,
-                Keys.D => Command.DocComment,
-                Keys.Left => Command.Back,
-                Keys.Right => Command.Forward,
-                Keys.G => Command.Search,
-                Keys.H => Command.Callers,
-                Keys.J => Command.Callees,
-                _ => null,
-            };
+            Command? cmd = CommandKey(vk);
             if (cmd != null) { HideAll(); QueueCommand(cmd.Value); return true; }
         }
 

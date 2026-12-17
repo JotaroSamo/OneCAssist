@@ -15,6 +15,26 @@ internal sealed class Settings
     public bool AcceptOnEnter { get; set; } = true;
     public bool ShowSignature { get; set; } = true;
     public bool DefinitionOnF12 { get; set; } // opt in to overriding the platform shortcut
+    internal const string DefaultLetters = "FBUMERDGHJ";
+    public string CommandLetters { get; set; } = DefaultLetters;
+
+    internal static string ValidLetters(string? value)
+    {
+        if (value == null || value.Length != DefaultLetters.Length) return DefaultLetters;
+        for (int i = 0; i < value.Length; i++)
+            if (value[i] != '-' && (value[i] is < 'A' or > 'Z' || value.IndexOf(value[i]) != i))
+                return DefaultLetters;
+        return value;
+    }
+
+    internal static string Rebind(string letters, int index, char key)
+    {
+        var result = letters.ToCharArray();
+        int previous = letters.IndexOf(key);
+        if (key != '-' && previous >= 0) result[previous] = result[index];
+        result[index] = key;
+        return new string(result);
+    }
     public bool RenameOnF2 { get; set; }
     public bool DoubleShiftSearch { get; set; } = true;
     public bool AutoSemicolon { get; set; }
@@ -45,6 +65,7 @@ internal sealed class Settings
                 var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(PathName)) ?? new Settings();
                 s.FontSize = float.IsFinite(s.FontSize) ? Math.Clamp(s.FontSize, 6f, 24f) : 10f; // hand-edited file
                 s.ListRows = Math.Clamp(s.ListRows, 3, 30);
+                s.CommandLetters = ValidLetters(s.CommandLetters);
                 return s;
             }
         }
