@@ -20,6 +20,9 @@ internal sealed class Settings
     public bool AutoSemicolon { get; set; }
     public bool AutoPairs { get; set; }
     public bool AutoBlocks { get; set; }
+    public bool ShowTypeHints { get; set; } = true;
+    public bool UnderlineErrors { get; set; } = true;
+    public bool UnusedLocals { get; set; } = true;
     public bool PreferOwnListAfterDot { get; set; } = true;
     public bool LiveMetadata { get; set; } = true;
     public bool ShowProblemHint { get; set; } = true;  // problem of the caret line above it (Alt+Enter fixes)

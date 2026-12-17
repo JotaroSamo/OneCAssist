@@ -187,6 +187,9 @@ internal sealed partial class Assistant : ApplicationContext
 
         m.Separator(compl);
         m.Toggle(compl, "Проблема строки над курсором", () => _settings.ShowProblemHint, v => { _settings.ShowProblemHint = v; if (!v) HideHint(); Changed(); }, "Alt+Enter");
+        m.Toggle(compl, "Подчёркивать ошибку текущей строки", () => _settings.UnderlineErrors, v => { _settings.UnderlineErrors = v; HideHint(); Changed(); });
+        m.Toggle(compl, "Тип переменной у курсора", () => _settings.ShowTypeHints, v => { _settings.ShowTypeHints = v; HideHint(); Changed(); });
+        m.Toggle(compl, "Неиспользуемые локальные переменные", () => _settings.UnusedLocals, v => { _settings.UnusedLocals = v; HideHint(); Changed(); });
         var typing = m.Sub(root, "Автовставка").DropDownItems;
         m.Toggle(typing, "Точка с запятой при переходе на новую строку", () => _settings.AutoSemicolon, v => { _settings.AutoSemicolon = v; Changed(); });
         m.Toggle(typing, "Парные скобки и кавычки", () => _settings.AutoPairs, v => { _settings.AutoPairs = v; Changed(); });
@@ -514,7 +517,7 @@ internal sealed partial class Assistant : ApplicationContext
         _shiftTaps.Reset();
         if (!wheel) { Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
         _caretCheck = true; // a click moves the caret
-        if (!wheel) Interlocked.Increment(ref _hintGen); // a hint computed for the old caret position is stale
+        Interlocked.Increment(ref _hintGen); // scrolling also invalidates the underline coordinates
         if (_hint.Visible && !_popup.Visible && !_nav.Visible) _hint.BeginInvoke(HideHint);
         if (!_popup.Visible && !_doc.Visible && !_sig.Visible && !_nav.Visible) return;
         if (_popup.Visible && _popup.Bounds.Contains(p) || _doc.Visible && _doc.Bounds.Contains(p)
@@ -632,15 +635,23 @@ internal sealed partial class Assistant : ApplicationContext
         _hintFix = null;
     }
 
-    private void ShowHint(Problem p, Rectangle caret)
+    private void ShowHint(Problem? p, Rectangle caret, string? type, Rectangle underline)
     {
-        if (!_settings.ShowProblemHint || _popup.Visible || _sig.Visible || _nav.Visible || _peekOpen || caret.IsEmpty) return;
+        if (!_settings.Enabled || _popup.Visible || _sig.Visible || _nav.Visible || _peekOpen || caret.IsEmpty) return;
         if (!EditorReader.IsConfiguratorForeground(out _)) return;
+        if (p == null || !_settings.ShowProblemHint)
+        {
+            _hintFix = null;
+            if (type != null && _settings.ShowTypeHints) _hint.ShowAbove(caret, CandidateKind.Local, type, "");
+            else HideHint();
+            return;
+        }
         _hintFix = p.Fix;
         _hintLine = p.Line;
         _hintMessage = p.Message;
         var kind = p.Severity switch { Severity.Error => CandidateKind.Error, Severity.Warning => CandidateKind.Warning, _ => CandidateKind.Hint };
-        _hint.ShowAbove(caret, kind, p.Message, p.Fix != null ? "Alt+Enter — " + p.Fix.Title : "");
+        _hint.ShowAbove(caret, kind, p.Message, p.Fix != null ? "Alt+Enter — " + p.Fix.Title : "",
+            _settings.UnderlineErrors ? underline : Rectangle.Empty);
     }
 
     private void ShowPeek(int seq, DocInfo doc, Rectangle caret)
@@ -1014,7 +1025,8 @@ internal sealed partial class Assistant : ApplicationContext
         _dirty = false;
     }
 
-    private bool FastHintPending => _caretCheck && _settings.ShowProblemHint && _engine.Model is { LineCount: <= 500 };
+    private bool FastHintPending => _caretCheck && (_settings.ShowProblemHint || _settings.ShowTypeHints) &&
+        _engine.Model is { LineCount: <= 500 };
 
     /// <summary>No keystrokes for a while: bring the model up to date so the next keystroke is fast.</summary>
     private void IdleReindex()
@@ -1047,7 +1059,7 @@ internal sealed partial class Assistant : ApplicationContext
     /// <summary>Shows the problem of the caret line above it (problems come from the last idle check).</summary>
     private void CaretHint()
     {
-        if (!_settings.ShowProblemHint) return;
+        if (!_settings.ShowProblemHint && !_settings.ShowTypeHints) return;
         var model = _engine.Model;
         var probs = _problems;
         if (model == null || probs == null || !ReferenceEquals(model, _checkedModel)) return;
@@ -1055,14 +1067,22 @@ internal sealed partial class Assistant : ApplicationContext
         int seq = Volatile.Read(ref _seq), gen = Volatile.Read(ref _hintGen);
         var snap = EditorReader.Read();
         if (snap == null || !_indexedDocument.Matches(snap.Document) || snap.Before.Length == 0 && snap.After.Length == 0) return;
-        int? line = model.LocateCaretLine(ModuleModel.Normalize(snap.Before), snap.Before.Length < EditorReader.TailLength);
-        var p = line == null ? null : probs.Where(x => x.Line == line).OrderBy(x => x.Severity).ThenBy(x => x.Fix == null).FirstOrDefault();
+        string before = ModuleModel.Normalize(snap.Before);
+        if (!snap.Collapsed || model.LocateCaretLine(before, snap.Before.Length < EditorReader.TailLength) is not int line) return;
+        var p = !_settings.ShowProblemHint ? null : probs.Where(x => x.Line == line).OrderBy(x => x.Severity).ThenBy(x => x.Fix == null).FirstOrDefault();
+        int newline = before.LastIndexOf('\n');
+        int col = before.Length - newline - 1;
+        bool located = (newline >= 0 || snap.Before.Length < EditorReader.TailLength) &&
+            model.Lines[line].AsSpan().StartsWith(before.AsSpan(newline + 1), StringComparison.Ordinal);
+        var type = located && p == null && _settings.ShowTypeHints ? LocalTypeNote(model, line, col) : null;
+        var underline = located && _settings.UnderlineErrors && p is { Severity: Severity.Error or Severity.Warning }
+            ? ProblemBounds(snap, model.Lines[line], col, p.Col) : Rectangle.Empty;
         var caret = snap.CaretRect;
         PostUi(() =>
         {
-            if (p == null || !Fresh(seq) || gen != Volatile.Read(ref _hintGen)) { if (p == null) HideHint(); return; }
+            if (!Fresh(seq) || gen != Volatile.Read(ref _hintGen)) return;
             _hintDocument = snap.Document;
-            ShowHint(p, caret);
+            ShowHint(p, caret, type, underline);
         });
     }
 
@@ -1070,8 +1090,10 @@ internal sealed partial class Assistant : ApplicationContext
     private void CountProblems()
     {
         var model = _engine.Model;
-        if (model == null || ReferenceEquals(model, _checkedModel) || model.LineCount > 8000) return; // huge modules: only on Ctrl+Alt+E
-        var probs = Diagnostics.Check(model, _engine.Metadata);
+        bool unused = _settings.UnusedLocals;
+        if (model == null || (ReferenceEquals(model, _checkedModel) && unused == _checkedUnusedLocals) || model.LineCount > 8000) return;
+        var probs = Diagnostics.Check(model, _engine.Metadata, unused);
+        _checkedUnusedLocals = unused;
         _problems = probs;
         _checkedModel = model;
         int n = probs.Count;
@@ -1212,7 +1234,9 @@ internal sealed partial class Assistant : ApplicationContext
                 return;
 
             case Command.Problems:
-                var probs = Diagnostics.Check(model, _engine.Metadata);
+                bool unused = _settings.UnusedLocals;
+                var probs = Diagnostics.Check(model, _engine.Metadata, unused);
+                _checkedUnusedLocals = unused;
                 _checkedModel = model;
                 _problems = probs;
                 PostUi(() => { _problemCount = probs.Count; UpdateTrayState(force: true); });
@@ -1523,8 +1547,8 @@ internal sealed partial class Assistant : ApplicationContext
         Reindex(snap);
         var model = _engine.Model;
         if (model == null || !Fresh(seq)) return;
-        var problems = ReferenceEquals(model, _checkedModel) && _problems != null
-            ? _problems : Diagnostics.Check(model, _engine.Metadata);
+        var problems = ReferenceEquals(model, _checkedModel) && _problems != null && _checkedUnusedLocals == _settings.UnusedLocals
+            ? _problems : Diagnostics.Check(model, _engine.Metadata, _settings.UnusedLocals);
         var p = problems.FirstOrDefault(x =>
             x.Line == job.Line && x.Message == job.Message && x.Fix == job.Edit);
         if (p?.Fix is not { } fix) { Message(seq, "Исправление", "Проблема уже исправлена или код изменился", snap.CaretRect); return; }

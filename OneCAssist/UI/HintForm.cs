@@ -18,7 +18,40 @@ internal sealed class HintForm : NoActivateForm
     private int IconSize => S(15);
     private int MaxWidth => (int)(95 * (Fonts?.Size ?? 10));
 
-    public void ShowAbove(Rectangle caret, CandidateKind kind, string text, string action)
+    private Underline? _underline;
+
+    // Let clicks and drags reach the editor underneath the marker.
+    private sealed class Underline : NoActivateForm
+    {
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80000 | 0x20; // WS_EX_LAYERED | WS_EX_TRANSPARENT
+                cp.ClassStyle &= ~0x20000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        internal Underline() => Opacity = 0.90;
+        public override void Render(Graphics g, Size size) => g.Clear(BackColor);
+        protected override void OnPaint(PaintEventArgs e) => Render(e.Graphics, ClientSize);
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (!Visible) _underline?.Hide();
+        base.OnVisibleChanged(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _underline?.Dispose(); _underline = null; }
+        base.Dispose(disposing);
+    }
+
+    public void ShowAbove(Rectangle caret, CandidateKind kind, string text, string action, Rectangle mark = default)
     {
         Set(kind, text, action);
         var screen = Screen.FromPoint(caret.Location).WorkingArea;
@@ -27,6 +60,14 @@ internal sealed class HintForm : NoActivateForm
         if (y < screen.Top) y = caret.Bottom + 4;
         Location = new Point(x, y);
         if (!Visible) Show();
+        if (mark.Width > 0 && screen.Contains(mark))
+        {
+            _underline ??= new Underline();
+            _underline.BackColor = Theme.IconColor(kind);
+            _underline.Bounds = mark;
+            if (!_underline.Visible) _underline.Show();
+        }
+        else _underline?.Hide();
         Invalidate();
     }
 
