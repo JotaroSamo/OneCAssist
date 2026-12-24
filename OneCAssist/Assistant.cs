@@ -27,7 +27,7 @@ internal sealed partial class Assistant : ApplicationContext
     private readonly List<(int line, int col)> _forward = new();
     private DocumentId? _historyOwner;
 
-    private sealed record AcceptJob(string Insert, string Text, bool ReplaceWord, string ShownPrefix, Snippets.Snippet? Snippet, ushort ReplayVk, DocumentId Document, int Seq);
+    private sealed record AcceptJob(string Insert, string Text, bool ReplaceWord, string ShownPrefix, Snippets.Snippet? Snippet, ushort ReplayVk, DocumentId Document, int Seq, string? IntentId = null);
 
     private readonly KeyboardHook _hook;
     private readonly MouseHook? _mouse;
@@ -339,9 +339,12 @@ internal sealed partial class Assistant : ApplicationContext
         _popup.ApplyStyle(theme, _fonts);
         _popup.AcceptOnEnter = _settings.AcceptOnEnter;
         _engine.UseSnippets = _settings.Snippets;
+        _engine.PredictNext = _settings.PredictNext;
         _doc.ApplyStyle(theme, _fonts);
         _sig.ApplyStyle(theme, _fonts);
         _parameter.ApplyStyle(theme, _fonts);
+        _ghost.ApplyStyle(theme, _fonts);
+        HideGhost();
         if (_parameter.Visible) _parameter.Hide();
         _nav.Rows = Math.Clamp(_settings.ListRows + 4, 8, 20);
         _nav.ShowFooter = true;
@@ -437,6 +440,8 @@ internal sealed partial class Assistant : ApplicationContext
             if (_doc.Visible) _doc.Hide();
             if (vk == Keys.Escape) return true;
         }
+        if (query) HideGhost();
+        else if (HandleGhostKey(vk, plain, shift)) return true;
         if (_panelInput && !query && HandlePanelKey(vk, ctrl, alt, win, shift)) return true;
         if (_nav.Visible && HandleNavKey(vk, ctrl, alt, win, shift)) return true;
         if (!IsModifier(vk))
@@ -570,6 +575,8 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void OnMouse(Point p, bool wheel)
     {
+        _afterEnter = false;
+        if (_ghost.Visible) _ghost.BeginInvoke(HideGhost);
         if (_parameter.Visible) _parameter.Hide();
         _shiftTaps.Reset();
         if (_panelInput && !wheel && !_panel.Bounds.Contains(p)) _panel.BeginInvoke(StopPanelInput);
@@ -608,6 +615,7 @@ internal sealed partial class Assistant : ApplicationContext
         _peekOpen = false;
         if (_sig.Visible) _sig.Hide();
         if (_parameter.Visible) _parameter.Hide();
+        HideGhost();
     }
 
     // ------------------------------------------------------------------ navigation list (UI thread)
@@ -903,7 +911,7 @@ internal sealed partial class Assistant : ApplicationContext
         int seq = Volatile.Read(ref _seq);
         _typedLast = false;
         HoldForAccept(seq, plain: m.Candidate.Snippet == null);
-        lock (_lock) { _pendingAccept = new AcceptJob(insert, m.Candidate.Text, replaceWord, shown, m.Candidate.Snippet, replayVk, _shownDocument, seq); }
+        lock (_lock) { _pendingAccept = new AcceptJob(insert, m.Candidate.Text, replaceWord, shown, m.Candidate.Snippet, replayVk, _shownDocument, seq, m.Candidate.IntentId); }
         _signal.Set();
     }
 
@@ -1143,7 +1151,7 @@ internal sealed partial class Assistant : ApplicationContext
         _dirty = false;
     }
 
-    private bool FastHintPending => _caretCheck && (_settings.ShowProblemHint || _settings.ShowTypeHints) &&
+    private bool FastHintPending => _caretCheck && (_settings.ShowProblemHint || _settings.ShowTypeHints || _settings.PredictNext && _afterEnter) &&
         _engine.Model is { LineCount: <= 3000 }; // index + checks: about 60 ms at this size
 
     /// <summary>No keystrokes for a while: bring the model up to date so the next keystroke is fast.</summary>
@@ -1173,6 +1181,7 @@ internal sealed partial class Assistant : ApplicationContext
             if (_caretCheck)
             {
                 _caretCheck = false;
+                PredictNext();
                 CaretHint();
             }
         }
@@ -1866,11 +1875,12 @@ internal sealed partial class Assistant : ApplicationContext
             }
             _signal.Set();
         }
-        if (path.Length == 0) { Deliver(null); return; }
+        if (path.Length == 0) { _engine.Intents.Config = null; Deliver(null); return; }
         var previous = _engine.Metadata?.Config;
         if (previous != null && !string.Equals(previous.Root, path, StringComparison.OrdinalIgnoreCase))
         {
             _engine.SetMetadata(null);
+            _engine.Intents.Config = null;
             _checkedModel = null;
             _problems = null;
             previous = null;
@@ -1897,6 +1907,7 @@ internal sealed partial class Assistant : ApplicationContext
                 string status = $"{(cfg.Name.Length > 0 ? cfg.Name : "конфигурация")}: {idx.ObjectCount} объектов";
                 Log.Write($"метаданные загружены за {sw.ElapsedMilliseconds} мс — {status}");
                 Report(status, true);
+                if (_settings.PredictNext && (cfg.Workspace.Changed > 0 || _engine.Intents.Config == null)) LearnHabits(cfg.Root, gen);
             }
             catch (Exception ex)
             {
@@ -1987,7 +1998,8 @@ internal sealed partial class Assistant : ApplicationContext
             }
             if (job.Document.Query) ExpandQuery(job.Snippet.Body, snap!, eat, tail, job.Seq);
             else ExpandSnippet(job.Snippet, snap!, eat, tail, job.Seq);
-            _engine.Usage.Record(job.Text);
+            if (job.IntentId != null) _engine.Intents.Taken(job.IntentId);
+            else _engine.Usage.Record(job.Text);
             _indexedAt = DateTime.MinValue;
             return false;
         }
@@ -2321,6 +2333,7 @@ internal sealed partial class Assistant : ApplicationContext
         _doc.Dispose();
         _sig.Dispose();
         _parameter.Dispose();
+        _ghost.Dispose();
         _nav.Dispose();
         _hint.Dispose();
         _menu?.Dispose();

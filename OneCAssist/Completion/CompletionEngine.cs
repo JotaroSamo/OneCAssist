@@ -22,6 +22,7 @@ internal sealed class Candidate
     public readonly string Text;
     public readonly CandidateKind Kind;
     public string Detail = "";        // right column: "→ Число", ": Структура", "цикл"...
+    public string? IntentId;          // a guessed next statement: its id for learning
     public string? Insert;            // text to insert instead of Text (e.g. with "(")
     public int MatchFrom;             // > 0: the prefix was already matched at this index of Text (tail of a multi-word phrase)
     public int Bonus;
@@ -82,6 +83,8 @@ internal sealed class CompletionEngine
     public volatile bool UseSnippets = true;
     public ModuleModel? Model => _model;
     public readonly UsageStats Usage;
+    internal readonly IntentPredictor Intents;
+    public volatile bool PredictNext = true;
     public MetadataIndex? Metadata => _md;
     internal LiveCatalog? Live { get; set; }
 
@@ -107,6 +110,7 @@ internal sealed class CompletionEngine
     public CompletionEngine(string? extraWordsFile = null, string? usageFile = null)
     {
         Usage = new UsageStats(usageFile);
+        Intents = new IntentPredictor(Usage);
         foreach (var d in BslLibrary.Keywords.Values) _keywords.Add(Builtin(d, CandidateKind.Keyword, "Ключевое слово"));
         foreach (var d in BslLibrary.Annotations.Values) _annotations.Add(Builtin(d, CandidateKind.Annotation, "Директива компиляции", "&"));
         foreach (var d in BslLibrary.Preprocessor.Values) _preproc.Add(Builtin(d, CandidateKind.Preprocessor, "Препроцессор", "#"));
@@ -393,10 +397,43 @@ internal sealed class CompletionEngine
         {
             pool = GeneralPool(method, caretLine, Flow(), ctx.Prefix);
             if (UseSnippets && AtStatementStart(norm, ctx.Prefix.Length)) pool = _snippets.Concat(pool);
+            if (PredictNext && AtStatementStart(norm, ctx.Prefix.Length)) pool = IntentPool(norm, ctx.Prefix, method, caretLine).Concat(pool);
         }
         return pool;
 
         ModuleModel.Flow? Flow() => _model?.FlowAt(method, caretLine, norm.Length - norm.LastIndexOf('\n') - 1);
+    }
+
+    /// <summary>The next statement for an empty line: the most probable first. Empty when the caret is not at a statement start.</summary>
+    public List<Suggestion> PredictStatement(string before, bool atDocumentStart)
+    {
+        string norm = ModuleModel.Normalize(before);
+        if (_model == null || !PredictNext || CodeContext.Parse(norm).InStringOrComment || !AtStatementStart(norm, 0)) return new();
+        int? line = _model.LocateCaretLine(norm, atDocumentStart);
+        return IntentPool(norm, "", _model.MethodAt(line), line).Select(c => new Suggestion(c, c.Bonus, null) { Doc = c.Doc?.Invoke() }).ToList();
+    }
+
+    private List<Candidate> IntentPool(string norm, string prefix, MethodInfo? method, int? caretLine)
+    {
+        var res = new List<Candidate>();
+        if (_model == null || caretLine is not int line || prefix.Length == 1) return res;
+        // code after the caret on this line would be glued to the inserted statement
+        string typed = norm[(norm.LastIndexOf('\n') + 1)..].Trim();
+        if (!typed.StartsWith(_model.LineText(line), StringComparison.OrdinalIgnoreCase)) return res;
+        List<Intent> intents;
+        try { intents = Intents.Predict(_model, method, line); }
+        catch (Exception ex) { Log.Debug("предсказание: " + ex.Message); return res; }
+        foreach (var i in intents)
+        {
+            var sn = new Snippets.Snippet(i.FirstLine, i.Why, i.Body);
+            res.Add(new Candidate(i.FirstLine + (i.Several ? " …" : ""), CandidateKind.Snippet)
+            {
+                Detail = $"{i.Probability * 100:0} %", Snippet = sn, IntentId = i.Id,
+                Bonus = prefix.Length == 0 ? 200 + (int)(i.Probability * 100) : (int)(i.Probability * 60),
+                Doc = () => new DocInfo { Title = "Вероятное продолжение", Subtitle = $"{i.Probability * 100:0} % · Tab вставляет", Body = i.Why, Code = Snippets.Preview(sn) },
+            });
+        }
+        return res;
     }
 
     private static readonly System.Text.RegularExpressions.Regex PostfixExprRx = new(

@@ -508,6 +508,9 @@ internal static class Diagnostics
             string lw = t[ws..];
             if (!char.IsDigit(lw[0]) && ModuleModel.ReservedWords.Contains(lw) && !ValueWords.Contains(lw)) return;
         }
+        // a lone word is an unfinished statement: ';' would only hide it
+        string lone = t[(t.LastIndexOf(';') + 1)..].Trim(' ', '\t');
+        bool alone = lone.Length > 0 && !char.IsDigit(lone[0]) && lone.All(CodeContext.IsIdentChar) && !ModuleModel.ReservedWords.Contains(lone);
         // the statement this line ends: its first line and bracket balance
         int start = li, depth = 0;
         for (int k = li - 1; k >= 0 && k >= li - 30; k--)
@@ -531,7 +534,9 @@ internal static class Diagnostics
             bool starts = StatementStarters.Contains(fw)
                 || NextStatementRx.Match(next) is { Success: true } mm && !ModuleModel.ReservedWords.Contains(mm.Groups["w"].Value);
             int end = code.TrimEnd(' ', '\t').Length;
-            if (starts) res.Add(new Problem(li, end, Severity.Error, "Пропущена «;» в конце строки", new QuickFix("Поставить «;»", li, end, end, ";")));
+            if (alone && (start == li || lone.Length < t.Length) && (starts || BlockContinuers.Contains(fw)))
+                res.Add(new Problem(li, end - lone.Length, Severity.Error, $"Незаконченный оператор «{lone}»"));
+            else if (starts) res.Add(new Problem(li, end, Severity.Error, "Пропущена «;» в конце строки", new QuickFix("Поставить «;»", li, end, end, ";")));
             else if (BlockContinuers.Contains(fw) && m.MethodAt(li) != null)
                 // last statement of a block: 1C accepts it without ';', the standard asks for one
                 res.Add(new Problem(li, end, Severity.Hint, "Нет «;» в конце оператора (допустимо перед концом блока, но принято ставить)",

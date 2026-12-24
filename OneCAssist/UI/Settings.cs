@@ -44,6 +44,7 @@ internal sealed class Settings
     public bool LineShortcuts { get; set; }
     public bool ExtractShortcuts { get; set; } = true;
     public bool ParameterHints { get; set; } = true;
+    public bool PredictNext { get; set; } = true;    // guessed next statement after Enter, Tab inserts it
     public bool CheckUpdates { get; set; }
     public bool ShowTypeHints { get; set; } = true;
     public bool UnderlineErrors { get; set; } = true;

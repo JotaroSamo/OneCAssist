@@ -72,7 +72,9 @@ internal static class ClipboardSwap
                 try
                 {
                     var v = d.GetData(f, false);
+                    if (v == null && f == DataFormats.Bitmap) v = Clipboard.GetImage(); // .NET gives a screenshot only this way
                     if (v != null) { copy.SetData(f, false, v); n++; }
+                    else Log.Write($"буфер обмена: формат {f} не прочитан");
                 }
                 catch (Exception ex) { Log.Write($"буфер обмена: формат {f} не сохранён: {ex.Message}"); }
             }

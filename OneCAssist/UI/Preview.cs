@@ -100,6 +100,25 @@ internal static class Preview
         var problem = Diagnostics.Check(new ModuleModel(string.Join("\n", code))).First(p => p.Line == 2 && p.Severity == Severity.Error);
         HintShot(hint, theme, CandidateKind.Error, problem.Message, "", code, dir, "scene-sides", 2);
 
+        using (var ghost = new GhostForm())
+        using (var codeFont = new Font("Courier New", 10f))
+        using (var bmp = new Bitmap(760, 96, PixelFormat.Format24bppRgb))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            ghost.ApplyStyle(theme, fonts);
+            ghost.Set("Пока Выборка.Следующий() Цикл …", 0.86);
+            var size = ghost.Measure(20);
+            g.Clear(PopupForm.Blend(theme.Back, Color.Black, 0.8));
+            TextRenderer.DrawText(g, "    Выборка = Запрос.Выполнить().Выбрать();", codeFont, new Point(16, 20), Color.Gainsboro, TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, "    |", codeFont, new Point(16, 44), Color.Gainsboro, TextFormatFlags.NoPadding);
+            using var shot = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb);
+            using (var sg = Graphics.FromImage(shot)) ghost.Render(sg, size);
+            g.DrawImage(shot, 64, 42);
+            string file = Path.Combine(dir, "scene-predict.png");
+            bmp.Save(file, ImageFormat.Png);
+            Console.WriteLine($"scene-predict: {file}");
+        }
+
         var rename = new System.Collections.Generic.List<NavItem> { new(0, 0, "ИтогоПоДокументу", "4 места в методе Записать", CandidateKind.Local) };
         RenderNav(theme, rename, 0, "Новое имя для «Сумма»  ·  Enter — просмотр  ·  Esc", "	Сумма = Сумма + Строка.Сумма; // Ctrl+Alt+R",
             Path.Combine(dir, "scene-rename.png"));

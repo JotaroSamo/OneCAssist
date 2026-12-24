@@ -53,6 +53,18 @@ internal static partial class E2ETest
             "ОткрытьФорму(1);", null, Array.Empty<string>(), After: 1200, Hint: "«ОткрытьФорму» недоступно на сервере");
         yield return new("ошибка: серверная функция на клиенте", "&НаКлиенте\n" + InMethod("\t|"),
             "НачатьТранзакцию();", null, Array.Empty<string>(), After: 1200, Hint: "«НачатьТранзакцию» недоступно на клиенте");
+        yield return new("предсказание: Tab вставляет", InMethod("\tТаблица = Новый ТаблицаЗначений;|"), "{ENTER}{900}{TAB}{900}Код", null, Array.Empty<string>(),
+            "\tТаблица = Новый ТаблицаЗначений;\n\tТаблица.Колонки.Добавить(\"Код\");");
+        yield return new("предсказание: блок и курсор внутри", InMethod("\tНачатьТранзакцию();|"), "{ENTER}{900}{TAB}{900}А=1;", null, Array.Empty<string>(),
+            "\tПопытка\n\t\tА=1;\n\tЗафиксироватьТранзакцию();".Replace("\n\tЗаф", "\n\t\tЗаф"));
+        yield return new("предсказание: одно Ctrl+Z", InMethod("\tТаблица = Новый ТаблицаЗначений;|"), "{ENTER}{900}{TAB}{900}{CTRL+Z}{300}", null, Array.Empty<string>(),
+            "\tТаблица = Новый ТаблицаЗначений;\n\t\nКонецПроцедуры");
+        yield return new("предсказание: печать убирает", InMethod("\tТаблица = Новый ТаблицаЗначений;|"), "{ENTER}{900}А=1;{TAB}Б=2;", null, Array.Empty<string>(),
+            "\tТаблица = Новый ТаблицаЗначений;\n\tА=1;\tБ=2;");
+        yield return new("предсказание: Tab без Enter — отступ", InMethod("\tТаблица = Новый ТаблицаЗначений;\n\t|"), "{TAB}{900}А=1;", null, Array.Empty<string>(),
+            "\tТаблица = Новый ТаблицаЗначений;\n\t\tА=1;");
+        yield return new("предсказание: Esc, затем Tab — отступ", InMethod("\tТаблица = Новый ТаблицаЗначений;|"), "{ENTER}{900}{ESC}{300}{TAB}А=1;", null, Array.Empty<string>(),
+            "\tТаблица = Новый ТаблицаЗначений;\n\t\tА=1;");
         yield return new("правый край строки с хвостом", InMethod("\tТаблица = Новый ТаблицаЗначений;\n\tА = Таблица|;"), ".", true, new[] { "Количество" }, "Таблица.;");
     }
 }

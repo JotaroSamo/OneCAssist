@@ -186,10 +186,11 @@ internal sealed class SettingsForm : Form
         Toggle(p, 214, "Вставлять выбранный вариант по Enter", _s.AcceptOnEnter, v => _s.AcceptOnEnter = v);
         Toggle(p, 245, "Добавлять скобки у методов", _s.InsertParens, v => _s.InsertParens = v);
         Toggle(p, 276, "Разворачивать шаблоны и постфиксы", _s.Snippets, v => _s.Snippets = v);
-        Caption(p, "Автовставка", 29, 318, 500, _bold);
-        Toggle(p, 355, "Ставить точку с запятой при переходе на новую строку", _s.AutoSemicolon, v => _s.AutoSemicolon = v);
-        Toggle(p, 386, "Добавлять парные скобки и кавычки", _s.AutoPairs, v => _s.AutoPairs = v);
-        Toggle(p, 417, "Закрывать блоки по Enter", _s.AutoBlocks, v => _s.AutoBlocks = v);
+        Toggle(p, 307, "Предсказывать следующую строку после Enter (Tab вставляет)", _s.PredictNext, v => _s.PredictNext = v);
+        Caption(p, "Автовставка", 29, 345, 500, _bold);
+        Toggle(p, 378, "Ставить точку с запятой при переходе на новую строку", _s.AutoSemicolon, v => _s.AutoSemicolon = v);
+        Toggle(p, 409, "Добавлять парные скобки и кавычки", _s.AutoPairs, v => _s.AutoPairs = v);
+        Toggle(p, 440, "Закрывать блоки по Enter", _s.AutoBlocks, v => _s.AutoBlocks = v);
     }
 
     private void Integration()
