@@ -53,6 +53,7 @@ internal static partial class E2ETest
         if (!Until(240000, () => IdleMs() > 8000)) throw new Stop("компьютером пользуются: нет паузы в 8 секунд");
     }
 
+    private static bool _withPanel; // --panel: the usual scenarios with the side panel open
     private static int _pid;
     private static IntPtr _main;
     private static Process? _assistant;
@@ -68,6 +69,7 @@ internal static partial class E2ETest
         int result = 2;
         var thread = new Thread(() =>
         {
+            _withPanel = args.Contains("--panel");
             try { result = RunAll(args.FirstOrDefault(a => !a.StartsWith('-')) ?? "",
                 args.FirstOrDefault(a => a.StartsWith("--repeat=")) is { } r && int.TryParse(r[9..], out int n) ? Math.Clamp(n, 1, 100) : 1); }
             catch (Stop s) { Console.WriteLine("СТОП: " + s.Message); }
@@ -89,8 +91,9 @@ internal static partial class E2ETest
         }
         var scenarios = Scenarios().Where(s => s.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
             .SelectMany(s => Enumerable.Repeat(s, repeat)).OrderBy(s => s.Metadata).ToList();
-        if (scenarios.Count == 0) throw new Stop("нет сценариев по фильтру " + filter);
-        bool metadata = scenarios[0].Metadata;
+        bool panel = !_withPanel && "панель".Contains(filter, StringComparison.OrdinalIgnoreCase);
+        if (scenarios.Count == 0 && !panel) throw new Stop("нет сценариев по фильтру " + filter);
+        bool metadata = scenarios.Count > 0 && scenarios[0].Metadata;
         WaitForIdle();
         _cursor = Cursor.Position;
         FindOrStartConfigurator();
@@ -123,19 +126,24 @@ internal static partial class E2ETest
             try { Capture(Path.Combine(shots, $"{total:00}.png")); } catch (Exception ex) { Console.WriteLine("  скриншот: " + ex.Message); }
             lock (Lines) foreach (var l in Lines.Where(l => l.At >= _started).TakeLast(14)) Console.WriteLine("     " + l.Text);
         }
+        int panelFailed = panel ? PanelRun(shots) : 0;
+        Activate();
         Press(Keys.Escape);
         SetText("\n");
+        if (panelFailed > 0) { Console.WriteLine($"E2E: провалов панели {panelFailed}; скриншоты: {shots}"); return 1; }
+        if (total == 0) { Console.WriteLine("E2E: панель пройдена"); return 0; }
         Console.WriteLine(failed == 0 ? $"E2E: пройдено {total}" : $"E2E: провалов {failed} из {total}; скриншоты: {shots}");
         return failed == 0 && total > 0 ? 0 : 1;
     }
 
-    private static void StartAssistant(bool metadata)
+    private static void StartAssistant(bool metadata, bool panel = false)
     {
         string data = Path.Combine(Root, "data");
         if (Directory.Exists(data)) Directory.Delete(data, true);
         Directory.CreateDirectory(data);
         if (metadata) File.WriteAllText(Path.Combine(data, "settings.json"),
-            System.Text.Json.JsonSerializer.Serialize(new { MetadataPath = Path.Combine(Root, "src") }));
+            System.Text.Json.JsonSerializer.Serialize(new { MetadataPath = Path.Combine(Root, "src"), SidePanel = _withPanel }));
+        else if (panel || _withPanel) File.WriteAllText(Path.Combine(data, "settings.json"), "{\"SidePanel\":true}");
         var info = new ProcessStartInfo(Environment.ProcessPath!, "-v")
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
@@ -277,7 +285,7 @@ internal static partial class E2ETest
     }
 
     // No marker: OneCAssist must treat these keys as typed by a person.
-    private static void Press(Keys key, bool shift = false, bool ctrl = false)
+    private static void Press(Keys key, bool shift = false, bool ctrl = false, bool alt = false)
     {
         Guard();
         var list = new List<Native.INPUT>();
@@ -288,10 +296,12 @@ internal static partial class E2ETest
                 { wVk = (ushort)k, dwFlags = (up ? Native.KEYEVENTF_KEYUP : 0) | (extended ? 1u : 0) } } });
         }
         if (ctrl) Add(Keys.ControlKey, false);
+        if (alt) Add(Keys.LMenu, false);
         if (shift) Add(Keys.ShiftKey, false);
         Add(key, false);
         Add(key, true);
         if (shift) Add(Keys.ShiftKey, true);
+        if (alt) Add(Keys.LMenu, true);
         if (ctrl) Add(Keys.ControlKey, true);
         Native.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf<Native.INPUT>());
     }
@@ -460,8 +470,13 @@ internal static partial class E2ETest
     private static void Capture(string file)
     {
         GetWindowRect(_main, out var r);
-        using var bmp = new Bitmap(r.R - r.L, r.B - r.T);
-        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.L, r.T, 0, 0, bmp.Size);
+        Capture(file, Rectangle.FromLTRB(r.L, r.T, r.R, r.B));
+    }
+
+    private static void Capture(string file, Rectangle r)
+    {
+        using var bmp = new Bitmap(r.Width, r.Height);
+        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.X, r.Y, 0, 0, bmp.Size);
         bmp.Save(file, ImageFormat.Png);
     }
 

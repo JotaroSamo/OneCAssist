@@ -15,11 +15,12 @@ internal sealed class Settings
     public bool AcceptOnEnter { get; set; } = true;
     public bool ShowSignature { get; set; } = true;
     public bool DefinitionOnF12 { get; set; } // opt in to overriding the platform shortcut
-    internal const string DefaultLetters = "FBUMERDGHJ";
+    internal const string DefaultLetters = "FBUMERDGHJP";
     public string CommandLetters { get; set; } = DefaultLetters;
 
     internal static string ValidLetters(string? value)
     {
+        if (value?.Length == DefaultLetters.Length - 1) value += value.Contains(DefaultLetters[^1]) ? '-' : DefaultLetters[^1]; // before 1.11
         if (value == null || value.Length != DefaultLetters.Length) return DefaultLetters;
         for (int i = 0; i < value.Length; i++)
             if (value[i] != '-' && (value[i] is < 'A' or > 'Z' || value.IndexOf(value[i]) != i))
@@ -53,6 +54,9 @@ internal sealed class Settings
     public string MetadataPath { get; set; } = "";   // folder of "Выгрузить конфигурацию в файлы", "" = none
     public bool Snippets { get; set; } = true;
     public int ListRows { get; set; } = 10;          // visible rows in the completion list
+    public bool SidePanel { get; set; }              // panel beside the Configurator
+    public bool PanelCollapsed { get; set; }
+    public bool PanelProblems { get; set; }          // the tab "Проблемы" is open
     public bool ShowFooter { get; set; } = true;     // key hints line under the list
     public bool AlignAssignments { get; set; }       // formatter: line up '=' in blocks of assignments
     public bool KeywordCase { get; set; } = true;    // formatter: canonical case of keywords and global functions

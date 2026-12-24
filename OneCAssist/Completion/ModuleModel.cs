@@ -755,6 +755,13 @@ internal sealed partial class ModuleModel
             case BslSyntax.Kind.Name: return ResolveHead(new(node.Text, false, false), method, depth, flow);
             case BslSyntax.Kind.Literal:
                 return new(node.Text[0] switch { '"' => "Строка", '\'' => "Дата", _ when char.IsDigit(node.Text[0]) => "Число", _ => "Булево" });
+            case BslSyntax.Kind.Await when children.Length > 0:
+                if (children[0].Kind == BslSyntax.Kind.Call && children[0].Children[0] is { } awaited)
+                {
+                    string? owner = awaited.Kind == BslSyntax.Kind.Member ? Infer(awaited.Children[0], method, depth + 1, flow)?.Name ?? "?" : null;
+                    if (BslLibrary.Awaited.TryGetValue(owner == null ? awaited.Text : owner + "." + awaited.Text, out var result)) return new(result);
+                }
+                return Child(0) is { } value && value.Name != "Обещание" ? value : null; // an async method of this module
             case BslSyntax.Kind.Unary: return new(node.Text is "+" or "-" ? "Число" : "Булево");
             case BslSyntax.Kind.Binary:
                 if (node.Text is not ("+" or "-" or "*" or "/" or "%")) return new("Булево");

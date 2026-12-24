@@ -23,7 +23,7 @@ internal sealed partial class Assistant : ApplicationContext
         string Prefix, int CharWidth, SignatureInfo? Signature, DocumentId Document = default,
         string? Parameter = null, Rectangle ArgumentAnchor = default);
 
-    private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees, Symbols }
+    private enum Command { Format, Definition, Usages, Structure, Problems, Rename, DocComment, Back, Forward, Search, Callers, Callees, Symbols, Panel }
     private readonly List<(int line, int col)> _forward = new();
     private DocumentId? _historyOwner;
 
@@ -124,6 +124,7 @@ internal sealed partial class Assistant : ApplicationContext
         _ = _sig.Handle;
         _ = _nav.Handle;
         _ = _hint.Handle;
+        StartPanel();
         _popup.ItemClicked += Accept;
         _nav.ItemClicked += s => NavAccept(s);
         _popup.SelectionChanged += () => _popup.BeginInvoke(UpdateDoc); // keep text measuring out of the hook callback
@@ -190,6 +191,8 @@ internal sealed partial class Assistant : ApplicationContext
             m.Choice(rows, r.ToString(), () => _settings.ListRows == r, () => { _settings.ListRows = r; Changed(); });
         }
         m.Separator(look);
+        m.Toggle(look, "Боковая панель у Конфигуратора", () => _settings.SidePanel,
+            v => { _settings.SidePanel = v; _settings.PanelCollapsed = false; Changed(); });
         m.Toggle(look, "Подсказка клавиш под списком", () => _settings.ShowFooter, v => { _settings.ShowFooter = v; Changed(); });
 
         var compl = m.Sub(root, "Автодополнение").DropDownItems;
@@ -344,6 +347,7 @@ internal sealed partial class Assistant : ApplicationContext
         _nav.ShowFooter = true;
         _nav.ApplyStyle(theme, _fonts);
         _hint.ApplyStyle(theme, _fonts);
+        StylePanel(theme, _fonts);
         _menu?.ApplyTheme(theme);
         old?.Dispose();
         HideAll();
@@ -433,6 +437,7 @@ internal sealed partial class Assistant : ApplicationContext
             if (_doc.Visible) _doc.Hide();
             if (vk == Keys.Escape) return true;
         }
+        if (_panelInput && !query && HandlePanelKey(vk, ctrl, alt, win, shift)) return true;
         if (_nav.Visible && HandleNavKey(vk, ctrl, alt, win, shift)) return true;
         if (!IsModifier(vk))
         {
@@ -502,6 +507,7 @@ internal sealed partial class Assistant : ApplicationContext
         if (!query && ctrl && alt && !shift && !win && !altGr)
         {
             Command? cmd = CommandKey(vk);
+            if (cmd == Command.Panel) { _panel.BeginInvoke(PanelKey); return true; }
             if (cmd != null) { HideAll(); QueueCommand(cmd.Value); return true; }
         }
 
@@ -566,6 +572,7 @@ internal sealed partial class Assistant : ApplicationContext
     {
         if (_parameter.Visible) _parameter.Hide();
         _shiftTaps.Reset();
+        if (_panelInput && !wheel && !_panel.Bounds.Contains(p)) _panel.BeginInvoke(StopPanelInput);
         if (!wheel) { _replayStopped = true; Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
         _caretCheck = true; // a click moves the caret
         Interlocked.Increment(ref _hintGen); // scrolling also invalidates the underline coordinates
@@ -1152,7 +1159,7 @@ internal sealed partial class Assistant : ApplicationContext
             }
             if (Environment.TickCount64 - last < (FastHintPending ? 180 : 700)) return;
             UpdateCatalog(pid);
-            if (_dirty || last != _keyTicksIndexed) // also Ctrl+V, Ctrl+Z, Delete: edits that requested no list
+            if (_dirty || last != _keyTicksIndexed || PanelNeedsModule()) // also Ctrl+V, Ctrl+Z, Delete: edits that requested no list
             {
                 if (EditorReader.Read() is not { } snap) return;
                 var sw = Stopwatch.StartNew();
@@ -1162,6 +1169,7 @@ internal sealed partial class Assistant : ApplicationContext
                 Log.Debug($"фоновая переиндексация: {sw.ElapsedMilliseconds} мс");
             }
             CountProblems(); // no-op when the model has not changed
+            PublishPanel(_caretCheck);
             if (_caretCheck)
             {
                 _caretCheck = false;
@@ -2301,6 +2309,7 @@ internal sealed partial class Assistant : ApplicationContext
         _stopping = true;
         _signal.Set();
         _stateTimer.Stop();
+        StopPanel();
         _hook.Dispose();
         _mouse?.Dispose();
         _foreground?.Dispose();

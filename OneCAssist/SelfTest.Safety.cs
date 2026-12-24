@@ -6,8 +6,8 @@ internal static partial class SelfTest
     {
         string keys = UI.Settings.DefaultLetters;
         Check(UI.Settings.ValidLetters("F") == keys && UI.Settings.ValidLetters("FFFFFFFFFF") == keys &&
-              UI.Settings.Rebind(keys, 0, 'B') == "BFUMERDGHJ" &&
-              UI.Settings.ValidLetters(UI.Settings.Rebind(keys, 2, '-')) == "FB-MERDGHJ",
+              UI.Settings.Rebind(keys, 0, 'B') == "BFUMERDGHJP" &&
+              UI.Settings.ValidLetters(UI.Settings.Rebind(keys, 2, '-')) == "FB-MERDGHJP",
               "сочетания: обмен, отключение и восстановление после ошибки настроек");
         Check(Assistant.IsSemicolonInsertion(1, 5, 1, 5, "", ";") &&
               !Assistant.IsSemicolonInsertion(1, 5, 1, 6, " ", ";") &&
