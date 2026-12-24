@@ -43,6 +43,8 @@ internal sealed class UsageStats // thread-safe: Save() is also called from the 
         if (_dirty >= 10) Save();
     }
 
+    public int Count(string text) { lock (_data) return _data.TryGetValue(text, out var e) ? e.Count : 0; }
+
     /// <summary>0..60: frequency (log-ish) + recency.</summary>
     public int Boost(string text)
     {

@@ -148,7 +148,7 @@ internal static partial class SelfTest
         SafetyChecks();
         Diag14Checks();
         PanelChecks();
-        AwaitChecks();
+        AwaitChecks(); IntentChecks();
         Nav14Checks();
         Infer16Checks();
         Live16Checks();
@@ -500,6 +500,8 @@ internal static partial class SelfTest
             var symbols = Assistant.SymbolRows(WorkspaceIndex.WithEditors(null, Array.Empty<(string, string, string)>()),
                 e.Metadata, null, "ЗаказКлиента.Товары.Цена", () => false);
             Check(symbols.items.Any(s => s.Text == "Цена"), "поиск колонок табличной части по пути");
+            IntentMovementChecks(e, dir);
+            e.SetModel(new ModuleModel(Plain));
             Check(Assistant.RelatedObject(e.Model!, e.Metadata!, 0, "Справочники.Номенклатура.НайтиПоКоду(\"1\").Ед", "ЕдиницаИзмерения")?.Name == "ЕдиницыИзмерения",
                 "переход к связанному справочнику по типу ссылки");
             const string exported = "ОбщегоНазначенияСервер.ЗначениеРеквизитаОбъекта";
