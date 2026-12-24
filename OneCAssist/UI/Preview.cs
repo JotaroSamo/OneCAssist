@@ -39,6 +39,7 @@ internal static class Preview
         Scenes(dir);
         NavScenes(dir);
         HintScene(dir);
+        PanelScene(dir);
         TrayScenes(dir);
         return 0;
     }
@@ -129,6 +130,36 @@ internal static class Preview
         using (var b = popup.Snapshot()) g.DrawImage(b, margin, margin + 24);
         bmp.Save(file, ImageFormat.Png);
         Console.WriteLine($"{Path.GetFileNameWithoutExtension(file)}: {file}");
+    }
+
+    /// <summary>The side panel: both tabs and the collapsed strip, in every theme.</summary>
+    private static void PanelScene(string dir)
+    {
+        var model = new ModuleModel(SelfTest.PanelModule);
+        var data = new PanelData(default, PanelModel.Methods(model), PanelModel.Problems(model, Diagnostics.Check(model, null, true)));
+        using var fonts = new UiFonts(10f);
+        for (int n = 0; n < Theme.All.Count; n++)
+        {
+            using var panel = new PanelForm();
+            panel.ApplyStyle(Theme.All[n], fonts);
+            panel.SetData(data, data.Methods[1].Line + 1);
+            const int height = 560, gap = 24;
+            using var bmp = new Bitmap(2 * 352 + 45 + 4 * gap, height + 2 * gap, PixelFormat.Format24bppRgb);
+            using var g = Graphics.FromImage(bmp);
+            g.Clear(PopupForm.Luma(Theme.All[n].Back) < 0.5 ? PopupForm.Blend(Theme.All[n].Back, Color.Black, 0.6) : Color.FromArgb(225, 228, 234));
+            int x = gap;
+            foreach (var (collapsed, problems) in new[] { (false, false), (false, true), (true, false) })
+            {
+                panel.Configure(collapsed, problems);
+                panel.Size = new Size(panel.WantedWidth, height);
+                using var b = panel.Snapshot();
+                g.DrawImage(b, x, gap);
+                x += b.Width + gap;
+            }
+            string file = Path.Combine(dir, $"panel-{n + 1}.png");
+            bmp.Save(file, ImageFormat.Png);
+            Console.WriteLine($"panel {Theme.All[n].Name}: {file}");
+        }
     }
 
     /// <summary>The tray menu with one submenu open, in a dark and a light theme.</summary>

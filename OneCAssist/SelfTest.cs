@@ -147,6 +147,8 @@ internal static partial class SelfTest
         SemanticDiagnosticsChecks();
         SafetyChecks();
         Diag14Checks();
+        PanelChecks();
+        AwaitChecks();
         Nav14Checks();
         Infer16Checks();
         Live16Checks();

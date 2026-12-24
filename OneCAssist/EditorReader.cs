@@ -87,6 +87,69 @@ internal static class EditorReader
         return false;
     }
 
+    /// <summary>Gives the focus to an open module of the Configurator in front. False if it is closed.</summary>
+    internal static bool FocusEditor(DocumentId document, Func<bool> fresh, out EditorSnapshot? before)
+    {
+        before = null;
+        try
+        {
+            uint pid = 0;
+            for (int i = 0; i < 25 && fresh() && !IsConfiguratorForeground(out pid); i++) System.Threading.Thread.Sleep(20); // just activated
+            if (!fresh() || pid != document.ProcessId) return false;
+            if (IsFocused(document)) return true;
+            var docs = AutomationElement.FromHandle(Native.GetForegroundWindow()).FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
+            foreach (AutomationElement editor in docs)
+            {
+                if (string.Join(".", editor.GetRuntimeId()) != document.RuntimeId) continue;
+                if (!fresh()) return false;
+                if (editor.Current.IsKeyboardFocusable) editor.SetFocus(); // enough between two modules
+                for (int i = 0; i < 40 && fresh(); i++)
+                {
+                    if (IsFocused(document)) return true;
+                    // The configuration tree gives the focus away only to a click.
+                    if (i == 6)
+                    {
+                        // The click moves the caret: remember where it was.
+                        if (editor.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) before = Read((TextPattern)pattern, document.ProcessId, document);
+                        if (!ClickEditor(editor, document)) break;
+                    }
+                    System.Threading.Thread.Sleep(20);
+                }
+                if (!fresh()) return false;
+                var at = AutomationElement.FocusedElement;
+                Log.Debug($"фокус в модуль: не перешёл, сейчас {at?.Current.ControlType.ProgrammaticName} {(at == null ? "" : string.Join(".", at.GetRuntimeId()))}, нужен {document.RuntimeId}");
+                return false;
+            }
+            Log.Debug($"фокус в модуль: редактор не найден, открыто {docs.Count}");
+        }
+        catch (Exception ex) { Log.Debug($"фокус в модуль: {ex.Message}"); }
+        return false;
+    }
+
+    /// <summary>
+    /// A click in the middle of a visible module, posted to the Configurator in front: the pointer does not move.
+    /// Not on the left margin, where a click would set a breakpoint or fold a method.
+    /// </summary>
+    private static bool ClickEditor(AutomationElement editor, DocumentId document)
+    {
+        var r = editor.Current.BoundingRectangle;
+        if (editor.Current.IsOffscreen || r.IsEmpty || r.Width < 100 || r.Height < 40) return false;
+        var p = new Point((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2));
+        // All panes of the Configurator share one window: the module itself must be on top at this point.
+        if (string.Join(".", AutomationElement.FromPoint(new System.Windows.Point(p.X, p.Y)).GetRuntimeId()) != document.RuntimeId) return false;
+        IntPtr window = WindowFromPoint(p);
+        Native.GetWindowThreadProcessId(window, out uint pid);
+        if (pid != editor.Current.ProcessId || GetAncestor(window, 2) != Native.GetForegroundWindow() || !ScreenToClient(window, ref p)) return false;
+        var at = (IntPtr)((p.Y & 0xFFFF) << 16 | p.X & 0xFFFF);
+        return PostMessageW(window, 0x0201, 1, at) && PostMessageW(window, 0x0202, 0, at); // WM_LBUTTONDOWN, WM_LBUTTONUP
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point p);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h, uint kind);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr h, ref Point p);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr h, uint message, IntPtr w, IntPtr l);
+
     // pid -> (process name, when cached). Used from the hook, the timer and the worker: must be thread-safe.
     // Entries expire so a reused PID is re-checked.
     private static readonly ConcurrentDictionary<uint, (string name, DateTime at)> ProcNames = new();

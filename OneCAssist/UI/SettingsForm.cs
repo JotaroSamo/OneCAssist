@@ -219,7 +219,7 @@ internal sealed class SettingsForm : Form
         }
         for (int i = 0; i < titles.Length; i++)
         {
-            int index = i, x = i < 5 ? 29 : 305, y = 93 + 39 * (i % 5);
+            int half = (titles.Length + 1) / 2, index = i, x = i < half ? 29 : 305, y = 93 + 195 / half * (i % half);
             Caption(p, titles[i], x, y, 164);
             var combo = Place(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
                 AccessibleName = titles[i], MaxDropDownItems = 12 }, x + 166, y + 5, 102, 27);

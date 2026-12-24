@@ -14,6 +14,7 @@ internal sealed partial class Assistant
         (Command.Problems, "Проблемы в модуле"), (Command.Rename, "Переименовать"),
         (Command.DocComment, "Описание метода"), (Command.Search, "Поиск по модулям"),
         (Command.Callers, "Кто вызывает метод"), (Command.Callees, "Что вызывает метод"),
+        (Command.Panel, "Боковая панель"),
     };
 
     private Command? CommandKey(Keys key)
