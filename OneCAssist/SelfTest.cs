@@ -530,6 +530,23 @@ internal static partial class SelfTest
             Check(sig?.ActiveDoc?.Contains("Строка") == true, "общий модуль: описание активного параметра");
             Check(sig?.Sig.Name == "ЗначениеРеквизитаОбъекта" && sig.Active == 1, $"подсказка параметров экспортной функции общего модуля: {sig?.Sig.Name}#{sig?.Active}");
 
+            // availability of common modules by their flags
+            var server = cfg.Find(MdKind.CommonModule, "ОбщегоНазначенияСервер")!;
+            Problem[] Common(string where)
+            {
+                var module = new ModuleModel(where + "\nПроцедура Тест()\n\tОбщегоНазначенияСервер.ЗначениеРеквизитаОбъекта(1, \"А\");\nКонецПроцедуры\n&НаКлиенте\nПроцедура К()\nКонецПроцедуры");
+                return Diagnostics.Check(module, e.Metadata).Where(p => p.Message.Contains("Общий модуль")).ToArray();
+            }
+            Check(Common("&НаКлиенте").Length == 0 && Common("&НаСервере").Length == 0, "общий модуль с вызовом сервера доступен с обеих сторон");
+            server.ServerCall = false;
+            Check(Common("&НаКлиенте") is [{ Line: 2 }] && Common("&НаСервере").Length == 0, "общий модуль без вызова сервера недоступен на клиенте");
+            (server.Server, server.Client) = (false, true);
+            Check(Common("&НаКлиенте").Length == 0 && Common("&НаСервере") is [{ Line: 2 }], "клиентский общий модуль недоступен на сервере");
+            Check(Directives.SideOf(server) == ExecSide.Client, "управляемый клиентский модуль проверяется по тонкому клиенту");
+            server.OrdinaryClient = true;
+            Check(Directives.SideOf(server) == ExecSide.Unknown, "модуль обычного приложения не проверяется по правилам тонкого клиента");
+            (server.Server, server.Client, server.ServerCall, server.OrdinaryClient) = (true, false, true, false);
+
             // form module: Объект / Элементы of the form
             var nom = cfg.Find(MdKind.Catalog, "Номенклатура")!;
             string form = File.ReadAllText(nom.Forms.First(f => f.ModulePath != null).ModulePath!).Replace("\r\n", "\n")

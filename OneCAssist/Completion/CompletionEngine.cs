@@ -381,8 +381,8 @@ internal sealed class CompletionEngine
         else if (ctx.AfterNew)
         {
             pool = _types.Concat(_extras);
-            if (Directives.IsClient(Directives.SideOf(method, _model?.IsFormModule == true)))
-                pool = pool.Where(c => !Directives.ServerOnlyTypes.Contains(c.Text));
+            var side = Directives.SideOf(method, _model?.IsFormModule == true);
+            if (side != ExecSide.Unknown && !(caretLine is int at && _model!.InConditional(at))) pool = pool.Where(c => !Directives.TypeMissing(c.Text, side));
         }
         else if (ctx.AfterDot)
         {
@@ -562,7 +562,7 @@ internal sealed class CompletionEngine
                 if (!known.Contains(c.Text) && !foreign.Contains(c.Text)) list.Add(c);
         }
         var side = Directives.SideOf(method, model?.IsFormModule == true);
-        return side == ExecSide.Unknown ? list : list.Where(c => AvailableOn(c, side));
+        return side == ExecSide.Unknown || caretLine is int at && model!.InConditional(at) ? list : list.Where(c => AvailableOn(c, side));
     }
 
     /// <summary>Client/server rules of form modules: what may be used in a method with this directive.</summary>
@@ -574,6 +574,8 @@ internal sealed class CompletionEngine
             case CandidateKind.Method:
                 var callee = model.FindMethod(c.Text);
                 return callee == null || Directives.CanCall(side, Directives.SideOf(callee, true));
+            case CandidateKind.GlobalFunction:
+                return !Directives.FunctionMissing(c.Text, side);
             case CandidateKind.GlobalProperty:
                 return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text));
             case CandidateKind.Field when model.Owner?.Form != null:

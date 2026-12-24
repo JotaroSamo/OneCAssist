@@ -22,11 +22,61 @@ internal static class Directives
         "Справочники", "Документы", "РегистрыСведений", "РегистрыНакопления", "РегистрыБухгалтерии", "РегистрыРасчета",
         "ПланыВидовХарактеристик", "ПланыСчетов", "ПланыВидовРасчета", "ПланыОбмена", "БизнесПроцессы", "Задачи",
         "Константы", "ЖурналыДокументов", "Последовательности", "Обработки", "Отчеты", "ВнешниеОбработки", "ВнешниеОтчеты",
+        "Перечисления", "Метаданные", "ПараметрыСеанса", "ФоновыеЗадания", "РегламентныеЗадания",
+        "ПользователиИнформационнойБазы", "ХранилищеОбщихНастроек",
     };
+
+    /// <summary>Managers whose names are also plausible names of form attributes.</summary>
+    public static readonly HashSet<string> MaybeAttribute = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Документы", "Задачи", "Отчеты", "Обработки", "Константы", "Метаданные", "БизнесПроцессы", "Последовательности",
+        "ФоновыеЗадания", "РегламентныеЗадания",
+    };
+
+    // The two sets below are not written from memory: every global function of BslLibrary was compiled by the platform
+    // (8.3.27, DESIGNER /CheckModules -ThinClient and -Server) in a client-only and in a server-only common module.
+
+    /// <summary>Global functions the thin client does not have.</summary>
+    public static readonly HashSet<string> ServerOnlyFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ДанныеФормыВЗначение", "ЗаблокироватьДанныеДляРедактирования", "ЗаписьЖурналаРегистрации", "ЗафиксироватьТранзакцию",
+        "ЗначениеВДанныеФормы", "ЗначениеВСтрокуВнутр", "ЗначениеВФайл", "ЗначениеИзСтрокиВнутр", "ЗначениеИзФайла",
+        "КодироватьСтроку", "МонопольныйРежим", "НачатьТранзакцию", "НомерСеансаИнформационнойБазы", "ОтменитьТранзакцию",
+        "ПолноеИмяПользователя", "ПолучитьОбщийМакет", "ПолучитьСеансыИнформационнойБазы",
+        "ПолучитьСоединенияИнформационнойБазы", "ПолучитьФункциональнуюОпцию", "ПравоДоступа", "ПривилегированныйРежим",
+        "РазблокироватьДанныеДляРедактирования", "РаскодироватьСтроку", "РольДоступна", "ТекущаяДатаСеанса",
+        "ТекущаяУниверсальнаяДата", "ТекущийКодЛокализации", "ТранзакцияАктивна", "УстановитьБезопасныйРежим",
+        "УстановитьМонопольныйРежим", "УстановитьПривилегированныйРежим", "ЧасовойПояс", "ЧасовойПоясСеанса",
+    };
+
+    /// <summary>Global functions the server does not have.</summary>
+    public static readonly HashSet<string> ClientOnlyFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Вопрос", "ВыполнитьОбработкуОповещения", "ЗавершитьРаботуСистемы", "ОбновитьИнтерфейс",
+        "ОбработкаПрерыванияПользователя", "Оповестить", "ОповеститьОбИзменении", "ОтключитьОбработчикОжидания",
+        "ОткрытьЗначение", "ОткрытьФорму", "ПерейтиПоНавигационнойСсылке", "ПодключитьОбработчикОжидания",
+        "ПоказатьВводДаты", "ПоказатьВводЗначения", "ПоказатьВводСтроки", "ПоказатьВводЧисла", "ПоказатьВопрос",
+        "ПоказатьЗначение", "ПоказатьОповещениеПользователя", "ПоказатьПредупреждение", "ПолучитьФорму", "Предупреждение",
+    };
+
+    /// <summary>Types that cannot be created on the server.</summary>
+    public static readonly HashSet<string> ClientOnlyTypes = new(StringComparer.OrdinalIgnoreCase) { "ОписаниеОповещения" };
+
+    /// <summary>Is a global function missing where the code runs? Code for both sides needs functions available on both.</summary>
+    public static bool FunctionMissing(string name, ExecSide side) =>
+        side != ExecSide.Server && side != ExecSide.ServerNoContext && side != ExecSide.Unknown && ServerOnlyFunctions.Contains(name) ||
+        side != ExecSide.Client && side != ExecSide.Unknown && ClientOnlyFunctions.Contains(name);
+
+    public static bool TypeMissing(string name, ExecSide side) =>
+        IsClient(side) && ServerOnlyTypes.Contains(name) || IsServer(side) && ClientOnlyTypes.Contains(name);
+
+    /// <summary>Where the code of a common module runs by its flags; Unknown when it is compiled for both sides.</summary>
+    public static ExecSide SideOf(Metadata.MdObject module) =>
+        module.Server && !module.Client ? ExecSide.ServerNoContext : module.Client && !module.OrdinaryClient && !module.Server ? ExecSide.Client : ExecSide.Unknown;
 
     /// <summary>Types that cannot be created on the thin client.</summary>
     public static readonly HashSet<string> ServerOnlyTypes = new(StringComparer.OrdinalIgnoreCase)
-        { "Запрос", "ТаблицаЗначений", "ДеревоЗначений", "МенеджерВременныхТаблиц" };
+        { "Запрос", "ТаблицаЗначений", "ДеревоЗначений", "МенеджерВременныхТаблиц", "ХранилищеЗначения" };
 
     /// <summary>Names of the form context: missing in &amp;НаСервереБезКонтекста.</summary>
     public static readonly HashSet<string> FormContext = new(StringComparer.OrdinalIgnoreCase) { "Элементы", "ЭтаФорма", "ЭтотОбъект" };

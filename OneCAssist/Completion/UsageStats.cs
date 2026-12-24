@@ -29,8 +29,7 @@ internal sealed class UsageStats // thread-safe: Save() is also called from the 
         catch (Exception ex) { Log.Write("usage: " + ex.Message); }
     }
 
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "usage.json");
+    public static string DefaultPath => AppPaths.Data("usage.json");
 
     public void Record(string text)
     {

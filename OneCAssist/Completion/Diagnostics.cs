@@ -171,8 +171,14 @@ internal static class Diagnostics
         public readonly List<string> MethodNames;          // module methods + global functions: typo candidates
         public readonly Dictionary<string, string?> Typos = new(StringComparer.OrdinalIgnoreCase);
         public readonly HashSet<string> Created = new(StringComparer.OrdinalIgnoreCase); // missing methods already reported
+        public readonly MetadataIndex? Metadata;
+        public readonly HashSet<string> GlobalExports = new(StringComparer.OrdinalIgnoreCase); // called without a prefix
+        public readonly ExecSide ModuleSide;               // common module: from its flags
         public Ctx(ModuleModel m, MetadataIndex? md)
         {
+            Metadata = md;
+            if (md != null) GlobalExports.UnionWith(md.GlobalModuleMethods());
+            if (!m.IsFormModule && m.Owner is { Kind: "Common", Object: { } common }) ModuleSide = Directives.SideOf(common);
             Known = new HashSet<string>(ModuleModel.ReservedWords, StringComparer.OrdinalIgnoreCase);
             Known.UnionWith(m.ModuleVars.Keys);
             Known.UnionWith(m.Methods.Select(x => x.Name));
@@ -213,6 +219,7 @@ internal static class Diagnostics
         int last = closed ? mi.EndLine - 1 : mi.EndLine;
         var side = Directives.SideOf(mi, m.IsFormModule);
         var formAttrs = Directives.NoContext(side) ? ctx.FormAttributes : null;
+        var runs = side != ExecSide.Unknown ? side : ctx.ModuleSide;
 
         for (int li = mi.StartLine + 1; li <= last; li++)
         {
@@ -236,6 +243,7 @@ internal static class Diagnostics
                          && !(k + 1 < words.Count && BlockContinuers.Contains(words[k + 1].Text) && char.IsLetter(w.Next))) // "Возврат КонецЕсли;"
                     res.Add(new Problem(li, w.Col, Severity.Error, "Процедура не может возвращать значение: уберите значение после Возврат или сделайте метод функцией"));
 
+                if (runs != ExecSide.Unknown && !m.InConditional(li)) Availability(m, mi, ctx, runs, li, w, res);
                 // client/server context of form modules
                 if (side == ExecSide.Unknown) continue;
                 bool call = w.Next == '(' && !string.Equals(w.Prev, "Новый", StringComparison.OrdinalIgnoreCase)
@@ -247,12 +255,6 @@ internal static class Diagnostics
                         res.Add(new Problem(li, w.Col, Severity.Error,
                             $"{Directives.Title(cs)} метод «{callee.Name}» нельзя вызвать из {Directives.Title(side)}"));
                 }
-                if (Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(w.Text) && !call
-                    && m.FindVar(w.Text, mi) == null && !ctx.FormAttributes.Contains(w.Text))
-                    res.Add(new Problem(li, w.Col, Severity.Error, $"«{w.Text}» недоступно на клиенте: вынесите код в метод &НаСервере"));
-                if (Directives.IsClient(side) && Directives.ServerOnlyTypes.Contains(w.Text)
-                    && string.Equals(w.Prev, "Новый", StringComparison.OrdinalIgnoreCase))
-                    res.Add(new Problem(li, w.Col, Severity.Error, $"Тип «{w.Text}» недоступен на клиенте"));
                 if (Directives.NoContext(side) && !call && (Directives.FormContext.Contains(w.Text) || formAttrs?.Contains(w.Text) == true)
                     && m.FindVar(w.Text, mi) == null)
                     res.Add(new Problem(li, w.Col, Severity.Error, $"«{w.Text}»: контекст формы недоступен в {Directives.Title(side)}"));
@@ -269,6 +271,42 @@ internal static class Diagnostics
                 $"{(mi.IsFunction ? "Функция" : "Процедура")} «{mi.Name}» закрыта словом {endWord}"));
 
         UnusedAndTypos(m, mi, ctx, res);
+    }
+
+    /// <summary>Platform functions, types, managers and common modules that do not exist where this code runs.</summary>
+    private static void Availability(ModuleModel m, MethodInfo mi, Ctx ctx, ExecSide side, int line, Word w, List<Problem> res)
+    {
+        bool isNew = string.Equals(w.Prev, "Новый", StringComparison.OrdinalIgnoreCase) || string.Equals(w.Prev, "New", StringComparison.OrdinalIgnoreCase);
+        void Report(string what) => res.Add(new Problem(line, w.Col, Severity.Error, what));
+        string place = Directives.IsClient(side) ? "на клиенте" : Directives.IsServer(side) ? "на сервере" : "в коде для клиента и сервера";
+        if (isNew)
+        {
+            if (Directives.TypeMissing(w.Text, side)) Report($"Тип «{w.Text}» недоступен {place}");
+            return;
+        }
+        if (w.Next == '(')
+        {
+            if (Directives.FunctionMissing(w.Text, side) && m.FindMethod(w.Text) == null && !ctx.GlobalExports.Contains(w.Text))
+                Report($"«{w.Text}» недоступно {place}" + (Directives.IsClient(side) ? ": вынесите код в серверный метод" :
+                    Directives.IsServer(side) ? ": вызовите из метода &НаКлиенте" : ""));
+            return;
+        }
+        if (m.FindVar(w.Text, mi) != null || ctx.FormAttributes.Contains(w.Text)) return;
+        if (Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(w.Text))
+        {
+            // Without the dump the attributes of the form are unknown.
+            bool unsure = m.Owner == null && Directives.MaybeAttribute.Contains(w.Text);
+            res.Add(new Problem(line, w.Col, unsure ? Severity.Warning : Severity.Error, $"«{w.Text}» недоступно на клиенте" +
+                (unsure ? ", если это не реквизит формы" : "") + (w.Text.Equals("Перечисления", StringComparison.OrdinalIgnoreCase)
+                ? ": используйте ПредопределенноеЗначение(\"Перечисление.Имя.Значение\")" : ": вынесите код в метод &НаСервере")));
+        }
+        else if (w.Next == '.' && ctx.Metadata?.Config.Find(MdKind.CommonModule, w.Text) is { } module)
+        {
+            if (Directives.IsClient(side) && !module.Client && !module.ServerCall)
+                Report($"Общий модуль «{module.Name}» недоступен на клиенте: в нём нет флагов «Клиент» и «Вызов сервера»");
+            else if (Directives.IsServer(side) && !module.Server)
+                Report($"Общий модуль «{module.Name}» недоступен на сервере: в нём нет флага «Сервер»");
+        }
     }
 
     private static string FirstWord(string code)

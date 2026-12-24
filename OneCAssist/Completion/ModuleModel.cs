@@ -532,6 +532,42 @@ internal sealed partial class ModuleModel
         return i >= 0 ? i : ~i - 1;
     }
 
+    private bool[]? _conditional;
+
+    /// <summary>Is the line inside #Если … #КонецЕсли? There the author has already chosen where the code runs.</summary>
+    public bool InConditional(int line)
+    {
+        if (_conditional == null)
+        {
+            var flags = new bool[LineCount];
+            for (int i = 0, depth = 0; i < flags.Length; i++)
+            {
+                string t = Lines[i].TrimStart(' ', '\t');
+                if (t.StartsWith('#'))
+                {
+                    string key = t[1..].TrimStart().Split(' ', '\t')[0].ToUpperInvariant();
+                    if (key is "ЕСЛИ" or "IF") depth++;
+                    else if (key is "КОНЕЦЕСЛИ" or "ENDIF") depth = Math.Max(0, depth - 1);
+                }
+                flags[i] = depth > 0;
+            }
+            _conditional = flags;
+        }
+        return line >= 0 && line < _conditional.Length && _conditional[line];
+    }
+
+    /// <summary>
+    /// Are the complete lines before the caret already in this model? LocateCaretLine cannot tell near the start of a
+    /// module: it only counts lines there. A long module tolerates small differences, re-reading it is slow.
+    /// </summary>
+    public bool HasLinesBefore(string beforeNorm, bool atDocumentStart)
+    {
+        var lines = beforeNorm.AsSpan(0, beforeNorm.LastIndexOf('\n') + 1);
+        if (atDocumentStart) return Text.AsSpan().StartsWith(lines, StringComparison.Ordinal);
+        if (LineCount < 3000) return Text.AsSpan().IndexOf(lines, StringComparison.Ordinal) >= 0;
+        return LocateCaretLine(beforeNorm, false) != null;
+    }
+
     /// <summary>
     /// Finds the caret's line by locating the text before it (taken from UIA) in the indexed text.
     /// Cheap: no extra cross-process call. Returns null if the anchor is not found (heavy edits since indexing).

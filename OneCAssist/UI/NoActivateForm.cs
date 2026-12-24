@@ -31,6 +31,7 @@ internal abstract class NoActivateForm : Form
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         DoubleBuffered = true;
+        Text = "OneCAssist." + GetType().Name; // never drawn; lets --e2e tell the windows apart
     }
 
     public virtual void ApplyStyle(Theme theme, UiFonts fonts)

@@ -45,8 +45,7 @@ internal static class Snippets
             "Запрос = Новый Запрос;\nЗапрос.Текст =\n\t\"ВЫБРАТЬ\n\t|\t$0\n\t|ИЗ\n\t|\t\";\nВыборка = Запрос.Выполнить().Выбрать();\nПока Выборка.Следующий() Цикл\n\t\nКонецЦикла;"),
     };
 
-    public static string UserFile => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "snippets.txt");
+    public static string UserFile => AppPaths.Data("snippets.txt");
 
     public const string UserFileSample =
         "# Свои шаблоны OneCAssist. Строка «== Имя | Описание» начинает шаблон, следующие строки — его текст.\n" +

@@ -75,15 +75,19 @@ internal static class TextInserter
     /// Replays keys held during template expansion as ordinary (unmarked) key presses, so they go through the
     /// current layout and our hook sees them like normal typing.
     /// </summary>
-    public static void ReplayKeys(IEnumerable<(System.Windows.Forms.Keys vk, bool shift)> keys)
+    public static void ReplayKeys(IEnumerable<(System.Windows.Forms.Keys vk, bool shift, bool ctrl)> keys)
     {
         var inputs = new List<Native.INPUT>();
-        foreach (var (vk, shift) in keys)
+        foreach (var (vk, shift, ctrl) in keys)
         {
+            if (ctrl) inputs.Add(Raw(VK_CONTROL, 0));
             if (shift) inputs.Add(Raw(VK_SHIFT, 0));
-            inputs.Add(Raw((ushort)vk, 0));
-            inputs.Add(Raw((ushort)vk, Native.KEYEVENTF_KEYUP));
+            // arrows, Home, Delete... without this flag are keys of the numeric pad
+            uint extended = vk is >= System.Windows.Forms.Keys.PageUp and <= System.Windows.Forms.Keys.Down or System.Windows.Forms.Keys.Delete ? KEYEVENTF_EXTENDEDKEY : 0;
+            inputs.Add(Raw((ushort)vk, extended));
+            inputs.Add(Raw((ushort)vk, extended | Native.KEYEVENTF_KEYUP));
             if (shift) inputs.Add(Raw(VK_SHIFT, Native.KEYEVENTF_KEYUP));
+            if (ctrl) inputs.Add(Raw(VK_CONTROL, Native.KEYEVENTF_KEYUP));
         }
         if (inputs.Count > 0) Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.INPUT>());
     }
