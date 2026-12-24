@@ -72,7 +72,7 @@ internal static partial class E2ETest
                 args.FirstOrDefault(a => a.StartsWith("--repeat=")) is { } r && int.TryParse(r[9..], out int n) ? Math.Clamp(n, 1, 100) : 1); }
             catch (Stop s) { Console.WriteLine("СТОП: " + s.Message); }
             catch (Exception ex) { Console.WriteLine("СТОП: " + ex); }
-            finally { StopAssistant(); }
+            finally { StopAssistant(); ClipboardSwap.WaitRestored(); }
         }) { Name = "e2e" };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
@@ -306,6 +306,7 @@ internal static partial class E2ETest
                 string name = text[(i + 1)..end];
                 i = end;
                 if (int.TryParse(name, out int wait)) { Thread.Sleep(wait); continue; }
+                if (name == "CTRL+Z") { Press(Keys.Z, ctrl: true); Thread.Sleep(delay); continue; }
                 if (name == "CTRL+SPACE") { Press(Keys.Space, ctrl: true); Thread.Sleep(delay); continue; }
                 Press(name switch
                 {
@@ -337,11 +338,12 @@ internal static partial class E2ETest
         int caret = text.IndexOf('|');
         if (caret >= 0) text = text.Remove(caret, 1); else caret = text.Length;
         string? problem = "не удалось подготовить текст модуля";
+        (ClipboardSwap.Saved saved, uint stamp)? after = null;
         ClipboardSwap.OnSta(() =>
         {
             var saved = ClipboardSwap.Save(); // may take long: the owner of the clipboard renders its formats
             if (!saved.Ok) return false;
-            uint stamp = ClipboardSwap.SetText(text.Replace("\n", "\r\n"), saved.Stamp);
+            uint stamp = ClipboardSwap.SetText(text.Replace("\n", "\r\n"), saved);
             if (stamp == 0) return false;
             try
             {
@@ -354,9 +356,11 @@ internal static partial class E2ETest
                 if (Until(2000, () => Text().TrimEnd('\n') == text.TrimEnd('\n'))) problem = null;
             }
             catch (Stop s) { problem = s.Message; }
-            finally { ClipboardSwap.Restore(saved, stamp); }
+            finally { after = (saved, stamp); }
             return true;
         });
+        // Not inside OnSta: the thread that owns the clipboard has to end first, or it blocks the new owner.
+        if (after is { } back) ClipboardSwap.Restore(back.saved, back.stamp);
         if (problem != null) throw new Stop(problem);
         int line = text[..caret].Count(c => c == '\n'), col = caret - (text[..caret].LastIndexOf('\n') + 1);
         if (!EditorReader.Select(editor.Pattern, line, col, line, col, null)) throw new Stop("не удалось поставить каретку");

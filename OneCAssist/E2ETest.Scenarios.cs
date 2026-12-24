@@ -45,6 +45,10 @@ internal static partial class E2ETest
         yield return new("быстрые вставки подряд", table, "Таблица.Очис{250}{TAB};{ENTER}Таблица.Колон{250}{TAB}.", true, new[] { "Добавить" }, "Таблица.Колонки.", 30);
         foreach (int pause in new[] { 15, 60, 100, 150 })
             yield return new($"печать сразу после Tab, {pause} мс", table, $"Таблица.Очис{{300}}{{TAB}};{{ENTER}}А=1;", null, Array.Empty<string>(), "Таблица.Очистить();\n\tА=1;", pause);
+        yield return new("шаблон вставляется целиком", InMethod("\t|"), "Если{400}{TAB}{900}1=1", null, Array.Empty<string>(), "\tЕсли 1=1 Тогда\n");
+        yield return new("шаблон отменяется одним Ctrl+Z", InMethod("\t|"), "Если{400}{TAB}{900}{CTRL+Z}{300}", null, Array.Empty<string>(), "Процедура Проверка()\n\tЕсли\nКонецПроцедуры");
+        yield return new("слово с другим регистром отменяется одним Ctrl+Z", table, "Таблица.колон{400}{TAB}{500}{CTRL+Z}{300}", null, Array.Empty<string>(), "\tТаблица.колон\n");
+        yield return new("слово отменяется одним Ctrl+Z", table, "Таблица.Колон{400}{TAB}{500}{CTRL+Z}{300}", null, Array.Empty<string>(), "\tТаблица.Колон\n");
         yield return new("ошибка: клиентская функция на сервере", "&НаКлиенте\nПроцедура К()\nКонецПроцедуры\n\n&НаСервере\n" + InMethod("\t|"),
             "ОткрытьФорму(1);", null, Array.Empty<string>(), After: 1200, Hint: "«ОткрытьФорму» недоступно на сервере");
         yield return new("ошибка: серверная функция на клиенте", "&НаКлиенте\n" + InMethod("\t|"),

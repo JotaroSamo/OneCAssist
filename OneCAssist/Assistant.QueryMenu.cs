@@ -53,7 +53,7 @@ internal sealed partial class Assistant
             if (_stopping || !Fresh(seq)) return;
             if (saved?.Ok == true)
             {
-                uint stamp = ClipboardSwap.OnSta(() => ClipboardSwap.SetText(code, saved.Stamp));
+                uint stamp = ClipboardSwap.OnSta(() => ClipboardSwap.SetText(code, saved));
                 if (stamp != 0)
                 {
                     _savedCopy = saved;

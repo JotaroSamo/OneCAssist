@@ -19,6 +19,9 @@ internal sealed class KeyboardHook : IDisposable
     public Func<Keys, bool>? KeyDown;
     public Action<Keys>? ShiftReleased;
 
+    /// <summary>Is the key passed to <see cref="KeyDown"/> now one of the held keys we give back?</summary>
+    public bool Replayed { get; private set; }
+
     public KeyboardHook()
     {
         _proc = Callback;
@@ -40,6 +43,7 @@ internal sealed class KeyboardHook : IDisposable
             }
             if (!injected && (msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN))
             {
+                Replayed = k.dwExtraInfo == Native.ReplayMarker;
                 try
                 {
                     if (KeyDown?.Invoke((Keys)k.vkCode) == true) return (IntPtr)1;

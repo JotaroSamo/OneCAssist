@@ -95,7 +95,7 @@ internal static class TextInserter
     private static Native.INPUT Raw(ushort vk, uint flags) => new()
     {
         type = Native.INPUT_KEYBOARD,
-        U = new Native.InputUnion { ki = new Native.KEYBDINPUT { wVk = vk, dwFlags = flags } },
+        U = new Native.InputUnion { ki = new Native.KEYBDINPUT { wVk = vk, dwFlags = flags, dwExtraInfo = Native.ReplayMarker } },
     };
 
     private static void Send(List<Native.INPUT> inputs)

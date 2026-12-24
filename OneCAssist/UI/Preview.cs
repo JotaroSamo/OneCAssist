@@ -67,6 +67,25 @@ internal static class Preview
             "\t// Ctrl+Alt+Shift+E", Path.Combine(dir, "scene-batch.png"));
     }
 
+    /// <summary>A hint above a line of code; the lines before it are drawn above the hint.</summary>
+    private static void HintShot(HintForm hint, Theme theme, CandidateKind kind, string message, string fix, string[] code, string dir, string name, int at = 0)
+    {
+        hint.SetForPreview(kind, message, fix);
+        const int margin = 24, row = 22;
+        using var codeFont = new Font("Courier New", 10f);
+        int codeWidth = code.Max(l => TextRenderer.MeasureText(l, codeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width);
+        int top = margin + at * row;
+        using var bmp = new Bitmap(Math.Max(hint.Width, codeWidth) + 2 * margin, top + hint.Height + (code.Length - at) * row + margin, PixelFormat.Format24bppRgb);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(PopupForm.Blend(theme.Back, Color.Black, 0.8));
+        using (var b = hint.Snapshot()) g.DrawImage(b, margin, top);
+        for (int i = 0; i < code.Length; i++)
+            TextRenderer.DrawText(g, code[i], codeFont, new Point(margin, i < at ? margin + i * row : top + hint.Height + 6 + (i - at) * row), Color.Gainsboro, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        string file = Path.Combine(dir, name + ".png");
+        bmp.Save(file, ImageFormat.Png);
+        Console.WriteLine($"{name}: {file}");
+    }
+
     /// <summary>The problem of the caret line with its quick fix, and the rename input.</summary>
     private static void HintScene(string dir)
     {
@@ -74,18 +93,11 @@ internal static class Preview
         using var fonts = new UiFonts(10f);
         using var hint = new HintForm();
         hint.ApplyStyle(theme, fonts);
-        hint.SetForPreview(CandidateKind.Hint, "Метод «ЗаписатьНаСервере» не объявлен в модуле", "Alt+Enter — Создать процедуру &НаСервере ЗаписатьНаСервере()");
-        const int margin = 24;
-        using var codeFont = new Font("Courier New", 10f);
-        using var bmp = new Bitmap(hint.Width + 2 * margin, hint.Height + 2 * margin + 24, PixelFormat.Format24bppRgb);
-        using var g = Graphics.FromImage(bmp);
-        var editorBack = PopupForm.Blend(theme.Back, Color.Black, 0.8);
-        g.Clear(editorBack);
-        using (var b = hint.Snapshot()) g.DrawImage(b, margin, margin);
-        TextRenderer.DrawText(g, "    ЗаписатьНаСервере();", codeFont, new Point(margin, margin + hint.Height + 6), Color.Gainsboro, TextFormatFlags.NoPadding);
-        string file = Path.Combine(dir, "scene-hint.png");
-        bmp.Save(file, ImageFormat.Png);
-        Console.WriteLine($"scene-hint: {file}");
+        HintShot(hint, theme, CandidateKind.Hint, "Метод «ЗаписатьНаСервере» не объявлен в модуле", "Alt+Enter — Создать процедуру &НаСервере ЗаписатьНаСервере()",
+            new[] { "    ЗаписатьНаСервере();" }, dir, "scene-hint");
+        string[] code = { "&НаСервере", "Процедура ПоказатьКарточку()", "    ОткрытьФорму(\"Справочник.Номенклатура.ФормаОбъекта\");", "КонецПроцедуры" };
+        var problem = Diagnostics.Check(new ModuleModel(string.Join("\n", code))).First(p => p.Line == 2 && p.Severity == Severity.Error);
+        HintShot(hint, theme, CandidateKind.Error, problem.Message, "", code, dir, "scene-sides", 2);
 
         var rename = new System.Collections.Generic.List<NavItem> { new(0, 0, "ИтогоПоДокументу", "4 места в методе Записать", CandidateKind.Local) };
         RenderNav(theme, rename, 0, "Новое имя для «Сумма»  ·  Enter — просмотр  ·  Esc", "	Сумма = Сумма + Строка.Сумма; // Ctrl+Alt+R",
@@ -258,7 +270,7 @@ internal static class Preview
         int lineY = margin + sigH;
         var codeColor = PopupForm.Luma(editorBack) < 0.5 ? Color.Gainsboro : Color.Black;
         TextRenderer.DrawText(g, codeLine, codeFont, new Point(margin, lineY), codeColor, TextFormatFlags.NoPadding | TextFormatFlags.ExpandTabs);
-        int listX = margin + Math.Max(0, TextRenderer.MeasureText(codeLine.Replace("\t", "        ").TrimEnd('.'), codeFont, Size.Empty, TextFormatFlags.NoPadding).Width - 40);
+        int listX = margin + Math.Max(0, TextRenderer.MeasureText(codeLine.Replace("\t", "        ").TrimEnd('.'), codeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width - 40);
         listX = Math.Min(listX, Math.Max(margin, w - popup.Width - doc.Width - 6 - margin));
         if (si != null) using (var b = sig.Snapshot()) g.DrawImage(b, margin + 60, margin);
         using (var b = popup.Snapshot()) g.DrawImage(b, listX, lineY + lineH + 4);

@@ -11,6 +11,11 @@ internal sealed partial class Assistant
     private bool _nativeWanted;   // UI: the user opened the 1C list with Ctrl+Space, leave it alone
     private bool _typedLast;      // UI: the last key typed text (or Backspace)
 
+    private long _nativeClosedAt; // worker: when we last closed the 1C list
+
+    /// <summary>The 1C list is open, or has just been closed and the focus is still on its way back to the editor.</summary>
+    private bool NativeListBusy => NativeCompletion.IsPopup(out _, out _, out _) || Environment.TickCount64 - Volatile.Read(ref _nativeClosedAt) < 700;
+
     private bool ReplacesNative => _settings.Enabled && _settings.PreferOwnListAfterDot && !_nativeWanted;
 
     /// <summary>UI thread: the 1C list has just taken the foreground, possibly over our own list.</summary>
@@ -41,12 +46,12 @@ internal sealed partial class Assistant
     }
 
     /// <summary>Worker: waits until the module editor has the focus again after its list was closed.</summary>
-    private EditorSnapshot? EditorAfterClose(int seq, EditorSnapshot before)
+    private EditorSnapshot? EditorAfterClose(int seq, EditorSnapshot? before)
     {
         for (int i = 0; i < 25 && Fresh(seq); i++)
         {
             if (NativeCompletion.IsPopup(out _, out _, out _)) return null;
-            if (EditorReader.Read() is { Collapsed: true } snap && before.Document.Matches(snap.Document) && !snap.CaretRect.IsEmpty) return snap;
+            if (EditorReader.Read() is { Collapsed: true } snap && (before == null || before.Document.Matches(snap.Document)) && !snap.CaretRect.IsEmpty) return snap;
             Thread.Sleep(20);
         }
         return null;

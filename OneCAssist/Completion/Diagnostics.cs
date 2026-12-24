@@ -292,7 +292,7 @@ internal static class Diagnostics
             return;
         }
         if (m.FindVar(w.Text, mi) != null || ctx.FormAttributes.Contains(w.Text)) return;
-        if (Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(w.Text))
+        if (w.Next == '.' && Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(w.Text))
         {
             // Without the dump the attributes of the form are unknown.
             bool unsure = m.Owner == null && Directives.MaybeAttribute.Contains(w.Text);
@@ -300,6 +300,8 @@ internal static class Diagnostics
                 (unsure ? ", если это не реквизит формы" : "") + (w.Text.Equals("Перечисления", StringComparison.OrdinalIgnoreCase)
                 ? ": используйте ПредопределенноеЗначение(\"Перечисление.Имя.Значение\")" : ": вынесите код в метод &НаСервере")));
         }
+        else if (w.Next == '.' && Directives.IsServer(side) && Directives.ClientOnlyGlobals.Contains(w.Text))
+            Report($"«{w.Text}» недоступно на сервере");
         else if (w.Next == '.' && ctx.Metadata?.Config.Find(MdKind.CommonModule, w.Text) is { } module)
         {
             if (Directives.IsClient(side) && !module.Client && !module.ServerCall)

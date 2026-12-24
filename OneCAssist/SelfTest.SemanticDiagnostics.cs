@@ -33,6 +33,10 @@ internal static partial class SelfTest
         Check(Analyze("Если Истина Тогда\n Возврат;\nИначе\n Сообщить(2);\nКонецЕсли;\nСообщить(3);").Length == 0,
             "возврат в другой ветви не делает код недостижимым");
         Check(Analyze("Объект.Печать();\nПечать(\n ;").Length == 0, "пропуск чужих методов и незаконченных вызовов");
+        Check(Snippets.Text("Если $0 Тогда\n\t\nКонецЕсли;", "\t\tА") == ("Если  Тогда\n\t\t\t\n\t\tКонецЕсли;", 5) && Snippets.Text("А;", "") == ("А;", 2),
+              "шаблон одним текстом: отступы и место курсора");
+        Check(Assistant.Remainder("Колон", 0, "Колонки") == "ки" && Assistant.Remainder("колон", 0, "Колонки") == null &&
+              Assistant.Remainder("Колон", 2, "Колонки") == null, "вставка слова: дописываем только при точном совпадении начала");
         string[] Sides(string text) => Diagnostics.Check(new ModuleModel(text)).Where(p => p.Message.Contains("недоступ")).Select(p => $"{p.Line + 1}: {p.Message}").ToArray();
         const string end = "\nКонецПроцедуры\n";
         Check(Sides("&НаСервере\nПроцедура А()\n\tОткрытьФорму(\"Ф\");\n\tО = Новый ОписаниеОповещения(\"Б\", 1);" + end) is [var s1, var s2] &&
@@ -48,6 +52,8 @@ internal static partial class SelfTest
               "клиент/сервер: свои методы и переменные, #Если и верный контекст — не ошибка");
         var attribute = Diagnostics.Check(new ModuleModel("&НаКлиенте\nПроцедура А()\n\tЗадачи.Очистить();\n\tСправочники.Т.НайтиПоКоду(1);" + end)).Where(p => p.Message.Contains("недоступ")).ToArray();
         Check(attribute is [{ Severity: Severity.Warning }, { Severity: Severity.Error }], "клиент/сервер: имя, похожее на реквизит формы, — предупреждение");
+        Check(Sides("&НаСервере\nПроцедура А()\n\tО = ВопросАсинх(\"?\", 1);\n\tЕсли О = КодВозвратаДиалога.Да Тогда\n\tКонецЕсли;\n\tХ = ХешФункция.MD5;" + end) is [var s5, var s6] &&
+              s5.Contains("ВопросАсинх") && s6.Contains("КодВозвратаДиалога"), "клиент/сервер: асинхронные функции и клиентские перечисления на сервере");
         Check(Sides("Процедура А()\n\tОткрытьФорму(\"Ф\");\n\tНачатьТранзакцию();" + end).Length == 0, "клиент/сервер: модуль без директив не проверяем наугад");
         Check(Analyze("#Если Клиент Тогда\n Печать();\n#КонецЕсли").Length == 0, "условная компиляция: неоднозначная проверка пропускается");
     }

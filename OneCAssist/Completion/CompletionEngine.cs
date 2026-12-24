@@ -577,7 +577,8 @@ internal sealed class CompletionEngine
             case CandidateKind.GlobalFunction:
                 return !Directives.FunctionMissing(c.Text, side);
             case CandidateKind.GlobalProperty:
-                return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text));
+                return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text) ||
+                         Directives.IsServer(side) && Directives.ClientOnlyGlobals.Contains(c.Text));
             case CandidateKind.Field when model.Owner?.Form != null:
                 return !Directives.NoContext(side); // form attributes
             case CandidateKind.Metadata when _md?.Config.Find(OneCAssist.Metadata.MdKind.CommonModule, c.Text) is { } cm:
