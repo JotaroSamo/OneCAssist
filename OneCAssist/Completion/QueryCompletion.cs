@@ -17,7 +17,11 @@ internal static class QueryCompletion
 {
     private const RegexOptions RO = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private static readonly Regex JoinTable = new($@"\b(?<keyword>ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+(?<class>{Id})\s*\.\s*(?<table>{Id})\s+(?:КАК|AS)\s+(?<alias>{Id})\b", RO | RegexOptions.NonBacktracking);
-    private static readonly Regex JoinTail = new($@"^\s+(?:ПО|ON)\s+(?<alias>{Id})\s*$", RO | RegexOptions.NonBacktracking);
+    private static readonly Regex JoinTail = new($@"^\s+(?:ПО|ON)\s+(?<alias>{Id})?\s*$", RO | RegexOptions.NonBacktracking);
+    private static readonly Regex OnRx = new(@"\b(?:ПО|ON)\s+$", RO);
+    private static readonly Regex SourceHead = new($@"\b(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+{Id}\s*\.\s*$", RO);
+    private static readonly Regex PlainSource = new($@"\b(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+(?<src>{Id}\.(?<name>{Id}))\b(?!\s*(?:[.(]|(?:КАК|AS)\b))", RO);
+    internal static bool AfterOn(string text) => OnRx.IsMatch(text);
     private static readonly Regex JoinScope = new(@"\b(?:ВЫБРАТЬ|SELECT)\b", RO);
     private static readonly Regex JoinOperators = new(@"\b(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\b", RO);
     private const string Id = @"[\p{L}_][\p{L}\p{Nd}_]*";
@@ -266,11 +270,51 @@ internal static class QueryCompletion
 
     public static List<Candidate> Pool(string queryText, ModuleModel? model, MetadataIndex? md) => Pool(queryText, queryText, model, md);
 
+    private const string EnumStart = @"\b(?:ЗНАЧЕНИЕ|VALUE)\s*\(\s*Перечисление\s*\.\s*";
+    private static readonly Regex EnumHead = new(EnumStart + $@"(?:(?<name>{Id})\s*\.\s*)?\z", RO | RegexOptions.NonBacktracking);
+    private static readonly Regex EnumUse = new(EnumStart + $@"(?<name>{Id})\s*\.\s*(?<value>{Id})\s*\)", RO | RegexOptions.NonBacktracking);
+
+    internal static string? EnumContext(string before, CodeContext ctx) =>
+        ctx.AfterDot && !ctx.InStringOrComment && EnumHead.Match(before[..^ctx.Prefix.Length]) is { Success: true } head
+            ? head.Groups["name"].Value : null;
+
+    // Inside VALUE only enum constants are legal, not query fields such as Ссылка or Порядок.
+    private static List<Candidate> EnumCandidates(string text, int caret, string name, MetadataIndex? md, LiveCatalog? catalog)
+    {
+        var result = new List<Candidate>();
+        bool names = name.Length == 0;
+        if (md != null)
+        {
+            if (names)
+                foreach (var (n, synonym) in md.QueryTables("Перечисление"))
+                    result.Add(new(n, CandidateKind.QueryTable) { Detail = "перечисление", Doc = () => new DocInfo { Title = n, Body = synonym } });
+            else if (md.Config.Find(MdKind.Enum, name) is { } obj)
+                foreach (string value in obj.EnumValues)
+                    result.Add(new(value, CandidateKind.Field) { Detail = "значение " + obj.Name });
+            return result;
+        }
+        if (names && catalog != null) result.AddRange(catalog.Members("Перечисления"));
+        if (!names && catalog != null)
+            foreach (string value in catalog.EnumValues(name))
+                result.Add(new(value, CandidateKind.Field) { Detail = "дерево 1С" });
+        var known = new HashSet<string>(result.Select(c => c.Text), StringComparer.OrdinalIgnoreCase);
+        foreach (Match use in EnumUse.Matches(text))
+        {
+            if (use.Index < caret && caret < use.Index + use.Length) continue;
+            if (!names && !name.Equals(use.Groups["name"].Value, StringComparison.OrdinalIgnoreCase)) continue;
+            string item = use.Groups[names ? "name" : "value"].Value;
+            if (known.Add(item)) result.Add(new(item, names ? CandidateKind.QueryTable : CandidateKind.Field) { Detail = "из запроса" });
+        }
+        return result;
+    }
+
     /// <param name="queryText">query text up to the caret</param>
     /// <param name="fullText">the whole query (for aliases, temporary tables and parameters declared after the caret)</param>
-    public static List<Candidate> Pool(string queryText, string fullText, ModuleModel? model, MetadataIndex? md)
+    public static List<Candidate> Pool(string queryText, string fullText, ModuleModel? model, MetadataIndex? md, bool console = false, LiveCatalog? catalog = null)
     {
         var ctx = CodeContext.Parse(queryText);
+        if (console && EnumContext(queryText, ctx) is { } enumName)
+            return EnumCandidates(fullText, queryText.Length, enumName, md, catalog);
         var list = new List<Candidate>();
 
         if (ctx.Sigil == '&')
@@ -284,7 +328,9 @@ internal static class QueryCompletion
         }
 
         var (statement, start, tables) = Batch(fullText, queryText.Length);
-        var aliases = Aliases(statement);
+        var aliases = Aliases(statement, console);
+        if (console && md != null && !ctx.AfterDot && AfterOn(queryText[..^ctx.Prefix.Length]))
+            OfferJoin(list, queryText[start..^ctx.Prefix.Length], statement, md, true);
         foreach (Match source in CommaSourceRx.Matches(statement))
             if (tables.ContainsKey(source.Groups["src"].Value))
                 aliases.TryAdd(source.Groups["a"].Value, source.Groups["src"].Value);
@@ -300,6 +346,13 @@ internal static class QueryCompletion
             // alias chain first (an alias may be named like a table class: ... КАК Документ): Т.Поле.Поле.
             if (aliases.TryGetValue(names[0], out var src))
             {
+                if (console && md == null && names.Count == 1)
+                    foreach (var (f, type, desc) in MetadataIndex.StandardQueryFields(src))
+                    {
+                        var candidate = FieldCandidate(f, type, desc + ". Без XML доступны только стандартные и ранее использованные поля.", src);
+                        candidate.Detail = "стандартное · без XML";
+                        list.Add(candidate);
+                    }
                 string? path = md != null && ClassName(src.Split('.')[0], md).Length > 0 ? src : null;
                 for (int i = 1; i < names.Count && path != null; i++)
                 {
@@ -312,7 +365,7 @@ internal static class QueryCompletion
                 if (path != null)
                 {
                     if (names.Count == 1 && ctx.DotIndex > start)
-                        OfferJoin(list, queryText[start..ctx.DotIndex], statement, md!);
+                        OfferJoin(list, queryText[start..ctx.DotIndex], statement, md!, console);
                     foreach (var (f, type, desc) in md!.QueryFields(path)) list.Add(FieldCandidate(f, type, desc, path));
                     return list;
                 }
@@ -324,8 +377,16 @@ internal static class QueryCompletion
                 if (cls.Length > 0 && names.Count == 1)
                 {
                     if (md != null)
+                    {
+                        bool suggestAlias = console && SourceHead.IsMatch(queryText[..^ctx.Prefix.Length])
+                            && !Regex.IsMatch(fullText[queryText.Length..], @"^(?:[\w.]|\s*(?:КАК|AS)\b)", RO);
                         foreach (var (n, syn) in md.QueryTables(cls))
+                        {
                             list.Add(new Candidate(n, CandidateKind.QueryTable) { Detail = cls, Bonus = 50, Doc = () => new DocInfo { Title = $"{cls}.{n}", Subtitle = "Таблица запроса", Body = syn } });
+                            if (suggestAlias && (!aliases.ContainsKey(n) || n.Equals(ctx.Prefix, StringComparison.OrdinalIgnoreCase)))
+                                list.Add(new Candidate($"{n} КАК {n}", CandidateKind.QueryTable) { Detail = "с псевдонимом", Bonus = 49 });
+                        }
+                    }
                     return list;
                 }
                 if (cls.Length > 0 && names.Count == 2 && md != null)
@@ -437,17 +498,27 @@ internal static class QueryCompletion
             if (i >= caret) return (full[start..i], start, tables);
             string text = new(mask, start, i - start);
             start = i + 1;
-            if (DropRx.Match(text) is { Success: true } drop)
-                tables.Remove(drop.Groups["t"].Value);
-            if (SelectRx.Match(text) is not { Success: true } select ||
-                TempTableRx.Match(text) is not { Success: true } temp || temp.Index < select.Length) continue;
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string expr in text[select.Length..temp.Index].Split(','))
-                if (ProjectionRx.Match(expr) is { Success: true } field)
-                    names.Add(field.Groups["name"].Value);
-            tables[temp.Groups["t"].Value] = names;
+            TrackTempTable(text, tables, false);
         }
         return (full[start..], start, tables);
+    }
+
+    internal static void TrackTempTable(string text, Dictionary<string, HashSet<string>> tables, bool strict)
+    {
+        if (DropRx.Match(text) is { Success: true } drop)
+            tables.Remove(drop.Groups["t"].Value);
+        if (TempTableRx.Match(text) is not { Success: true } temp) return;
+        string table = temp.Groups["t"].Value;
+        if (strict) tables.Remove(table);
+        if (SelectRx.Match(text) is not { Success: true } select || temp.Index < select.Length) return;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string expr in text[select.Length..temp.Index].Split(','))
+        {
+            if (ProjectionRx.Match(expr) is { Success: true } field)
+                names.Add(field.Groups["name"].Value);
+            else if (strict) return; // Wildcards and unnamed expressions leave the schema open.
+        }
+        tables[table] = names;
     }
 
     private static HashSet<string> TempTables(string queryText) =>
@@ -462,7 +533,7 @@ internal static class QueryCompletion
 
     // Restrict predicates to the direct ON clause of the latest join. The normal
     // field pool remains available even when scopes or reference types conflict.
-    private static void OfferJoin(List<Candidate> list, string head, string statement, MetadataIndex md)
+    private static void OfferJoin(List<Candidate> list, string head, string statement, MetadataIndex md, bool console)
     {
         if (statement.Length > 24000 || statement.Contains('"') || JoinScope.Count(statement) != 1) return;
         var matches = JoinTable.Matches(head);
@@ -471,6 +542,7 @@ internal static class QueryCompletion
         if (last.Groups["keyword"].Value.ToUpperInvariant() is not ("СОЕДИНЕНИЕ" or "JOIN") ||
             JoinTail.Match(head[(last.Index + last.Length)..]) is not { Success: true } tail) return;
         string alias = tail.Groups["alias"].Value;
+        if (alias.Length == 0 && !console) return;
         var tables = new Dictionary<string, MdObject>(StringComparer.OrdinalIgnoreCase);
         foreach (Match source in matches)
         {
@@ -480,13 +552,15 @@ internal static class QueryCompletion
             if (group.Value == null || !group.Value.TryGetValue(name, out var obj) ||
                 !tables.TryAdd(source.Groups["alias"].Value, obj)) return;
         }
+        string joined = last.Groups["alias"].Value;
+        bool whole = alias.Length == 0;
+        if (whole) alias = joined;
         if (!tables.TryGetValue(alias, out var left)) return;
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match source in JoinTable.Matches(statement))
             if (!known.Add(source.Groups["alias"].Value)) return;
         foreach (Match source in TempSourceRx.Matches(statement))
             if (!known.Add(source.Groups["a"].Value)) return;
-        string joined = last.Groups["alias"].Value;
         var conditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (other, right) in tables)
         {
@@ -495,13 +569,13 @@ internal static class QueryCompletion
             foreach (string field in References(left, right)) conditions.Add($"{field} = {other}.Ссылка");
             foreach (string field in References(right, left)) conditions.Add($"Ссылка = {other}.{field}");
         }
-        if (conditions.Count != 1) return;
-        string condition = conditions.Single();
-        list.Add(new Candidate(condition, CandidateKind.QueryField)
-        {
-            Bonus = 85, Detail = "условие связи",
-            Doc = () => new DocInfo { Title = alias + "." + condition, Subtitle = "Соединение по типу ссылки из метаданных" },
-        });
+        if (!console && conditions.Count != 1) return;
+        foreach (string condition in conditions)
+            list.Add(new Candidate(whole ? alias + "." + condition : condition, CandidateKind.QueryField)
+            {
+                Bonus = 85, Detail = "условие связи",
+                Doc = () => new DocInfo { Title = alias + "." + condition, Subtitle = "Соединение по типу ссылки из метаданных" },
+            });
 
         static IEnumerable<string> References(MdObject source, MdObject target)
         {
@@ -523,7 +597,7 @@ internal static class QueryCompletion
     /// a table class as the first segment, or a single name after ИЗ / СОЕДИНЕНИЕ (or after a comma, if it is a
     /// temporary table). Field aliases (Т.Артикул КАК Арт, ВЫРАЗИТЬ(Х КАК Справочник.Y)) are not table aliases.
     /// </summary>
-    public static Dictionary<string, string> Aliases(string queryText)
+    public static Dictionary<string, string> Aliases(string queryText, bool implicitNames = false)
     {
         var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match m in SourceRx.Matches(queryText))
@@ -531,6 +605,10 @@ internal static class QueryCompletion
             string src = Regex.Replace(m.Groups["src"].Value, @"\s+", "");
             if (ClassName(src.Split('.')[0], null).Length > 0) res[m.Groups["a"].Value] = src;
         }
+        if (implicitNames)
+            foreach (Match m in PlainSource.Matches(queryText))
+                if (ClassName(m.Groups["src"].Value.Split('.')[0], null).Length > 0)
+                    res.TryAdd(m.Groups["name"].Value, m.Groups["src"].Value);
         foreach (Match m in TempSourceRx.Matches(queryText))
             res.TryAdd(m.Groups["a"].Value, m.Groups["src"].Value);
         HashSet<string>? temps = null;

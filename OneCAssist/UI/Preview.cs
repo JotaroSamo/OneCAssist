@@ -47,6 +47,9 @@ internal static class Preview
     private static void NavScenes(string dir)
     {
         var theme = Theme.All.First(t => t.Name.Contains("Darcula"));
+        var fields = Assistant.QueryPreview();
+        RenderNav(theme, fields.Rows, 1, fields.Footer, "ВЫБРАТЬ * ИЗ Справочник.Номенклатура КАК Н",
+            Path.Combine(dir, "scene-query-fields.png"), toggle: true);
         var model = new ModuleModel(SelfTest.Module);
         var st = Navigation.Structure(model);
         RenderNav(theme, st, 1, "Структура модуля: 3 метода  ·  Enter — перейти  ·  Esc", "\t// Ctrl+Alt+M", Path.Combine(dir, "scene-structure.png"));
@@ -97,10 +100,10 @@ internal static class Preview
             Path.Combine(dir, "scene-rename-preview.png"));
     }
 
-    private static void RenderNav(Theme theme, System.Collections.Generic.List<NavItem> nav, int selected, string footer, string codeLine, string file)
+    private static void RenderNav(Theme theme, System.Collections.Generic.List<NavItem> nav, int selected, string footer, string codeLine, string file, bool toggle = false)
     {
         using var fonts = new UiFonts(10f);
-        using var popup = new PopupForm { Rows = 12, FooterText = footer };
+        using var popup = new PopupForm { Rows = 12, FooterText = footer, ToggleOnClick = toggle };
         popup.ApplyStyle(theme, fonts);
         popup.SetItems(nav.Select(n => new Suggestion(new Candidate(n.Text, n.Kind) { Detail = n.Detail }, 0, null)).ToList(), selected);
         const int margin = 24;

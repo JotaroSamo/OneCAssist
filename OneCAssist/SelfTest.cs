@@ -657,6 +657,9 @@ internal static partial class SelfTest
                         "\t|ИЗ\n\t|\tСправочник.Номенклатура КАК Н\n\t|;\n\t|ВЫБРАТЬ Д.Номер ИЗ Документ.ЗаказКлиента КАК Д\n" +
                         "\t|ГДЕ Д.Ссылка В (ВЫБРАТЬ Т.Ссылка ИЗ Справочник.Номенклатурa КАК Т)\";\nКонецПроцедуры";
             var qidx = new MetadataIndex(cfg);
+            ConsoleQueryChecks(e, qidx);
+            QueryActionsTests.Run(Check, qidx);
+            Assistant.QueryMenuTests(Check);
             var qp = Diagnostics.Check(new ModuleModel(qm), qidx).Where(x => x.Message.Contains("поля") || x.Message.Contains("нет в выгрузке")).ToList();
             Check(qp.Count == 2 && qp[0].Line == 4 && qp[0].Col == 5 && qp[0].Message.Contains("«Артикл»") && qp[1].Message.Contains("Справочник.Номенклатурa"),
                 "запрос: неизвестное поле и таблица: " + string.Join("; ", qp.Select(x => $"{x.Line + 1}:{x.Col} {x.Message}")));
@@ -674,6 +677,58 @@ internal static partial class SelfTest
             TypeRegistry.Dynamic = null;
             try { Directory.Delete(dir, true); } catch { }
         }
+    }
+
+    private static void ConsoleQueryChecks(CompletionEngine engine, MetadataIndex md)
+    {
+        List<Suggestion> At(string text) => engine.QueryConsole(text.Replace("|", ""), text.IndexOf('|'));
+        const string enumStart = "ВЫБРАТЬ ЗНАЧЕНИЕ(Перечисление.";
+        Check(At(enumStart + "|").Any(s => s.Candidate.Text == "ВидыНоменклатуры") &&
+            At(enumStart + "ВидыНоменклатуры.|)").Select(s => s.Candidate.Text).ToHashSet().SetEquals(["Услуга", "Товар"]),
+            "консоль: ЗНАЧЕНИЕ предлагает перечисления и только их значения из XML");
+        var catalog = LiveCatalog.Parse(new() { new("База", true, true), new("Общие", false, true),
+            new("Константы", false, true), new("Перечисления", true, true), new("Статусы", true, true), new("Значения", true, true),
+            new("Ожидает", false, false), new("Формы", false, true), new("Отчеты", false, true) });
+        var plain = new CompletionEngine();
+        const string usage = "ЗНАЧЕНИЕ(Перечисление.Виды.Опт), ЗНАЧЕНИЕ(Перечисление.Статусы.Готов)";
+        string full = enumStart + "), " + usage + " // ЗНАЧЕНИЕ(Перечисление.Ошибка.Тест)";
+        const string statusStart = enumStart + "Статусы.";
+        Check(plain.QueryConsole(statusStart, statusStart.Length, catalog: catalog).SingleOrDefault()?.Candidate.Text == "Ожидает" &&
+            plain.QueryConsole(full, enumStart.Length, catalog: catalog).Select(s => s.Candidate.Text).Order().SequenceEqual(["Виды", "Статусы"]) &&
+            plain.QueryConsole(enumStart, enumStart.Length, catalog: catalog).SingleOrDefault()?.Candidate.Text == "Статусы",
+            "консоль: перечисления из дерева и запроса без повторов и комментариев");
+        const string enumName = enumStart + "виды.";
+        Check(plain.QueryConsole(enumName + "), " + usage, enumName.Length).SingleOrDefault()?.Candidate.Text == "Опт" &&
+            plain.QueryConsole(enumName + "Пример)", enumName.Length).Count == 0,
+            "консоль: значения только своего перечисления без повтора редактируемого литерала");
+        const string src = " ИЗ Справочник.Номенклатура КАК Н";
+        Check(At("ВЫБРАТЬ Н.Арт|" + new string(' ', 510) + src).Any(s => s.Candidate.Text == "Артикул"),
+            "консоль: поля из источника за кареткой");
+        Check(At("ВЫБРАТЬ Номенклатура.Арт| ИЗ Справочник.Номенклатура").Any(s => s.Candidate.Text == "Артикул"),
+            "консоль: источник без явного псевдонима");
+        Check(At("ВЫБРАТЬ * ИЗ Справочник.Ном|").Any(s => s.Candidate.Text == "Номенклатура КАК Номенклатура"),
+            "консоль: предложен вариант с псевдонимом");
+        Check(At("ВЫБРАТЬ *" + src + " ЛЕВОЕ СОЕДИНЕНИЕ Справочник.ЕдиницыИзмерения КАК Е ПО |")
+            .Any(s => s.Candidate.Text == "Е.Ссылка = Н.ЕдиницаИзмерения"), "консоль: условие после ПО");
+        Check(At("ВЫБРАТЬ Н.Код КАК Код ПОМЕСТИТЬ ВТ" + src + "; ВЫБРАТЬ А.| ИЗ ВТ КАК А").Any(s => s.Candidate.Text == "Код"),
+            "консоль: поле временной таблицы");
+        const string temp = " ПОМЕСТИТЬ ВТ" + src + "; ВЫБРАТЬ А.Ошибка ИЗ ВТ КАК А";
+        Check(QueryChecks.Console("ВЫБРАТЬ Н.Код" + temp, null).Any(p => p.Message.Contains("временной таблицы")) &&
+            QueryChecks.Console("ВЫБРАТЬ Н.Код, Н.*" + temp, null).Count == 0,
+            "консоль: только известная структура временной таблицы");
+        Check(At("лев|").FirstOrDefault()?.Candidate.Snippet?.Body.Contains("$1") == true &&
+            At("ktd|").FirstOrDefault()?.Candidate.Snippet?.Name == "лев", "консоль: шаблоны, позиции и раскладка");
+        Check(At("// выб|").Count == 0 && At("ВЫБРАТЬ \"выб|").Count == 0 &&
+            QueryChecks.Console("ВЫБРАТЬ \"Н.Ошибка (\" " + src + " // ) Н.Ошибка", md).Count == 0, "консоль: строки и комментарии");
+        Check(QueryChecks.Console("ВЫБРАТЬ\n Н.Артикл" + src, md).SingleOrDefault()?.Fix is { Line: 1, Col: 3, Text: "Артикул" },
+            "консоль: исправление опечатки в поле");
+        Check(QueryChecks.Console("ВЫБРАТЬ Х.Код" + src, null).Any(p => p.Message.Contains("Псевдоним")) &&
+            QueryChecks.Console("ВЫБРАТЬ (Н.Код" + src, null).Any(p => p.Message.Contains("скобка")),
+            "консоль: неизвестный псевдоним и скобки без выгрузки");
+        Check(QueryChecks.Console("ВЫБРАТЬ Н.Код, Н.Артикул" + src + " СГРУППИРОВАТЬ ПО Н.Код", md)
+            .Any(p => p.Message.Contains("группировку")), "консоль: группировка простых полей");
+        Check(QueryChecks.Console("ВЫБРАТЬ ЕдиницаИзмерения.Код" + src, md).Count == 0,
+            "консоль: ссылочное поле без квалификатора не считается неизвестным псевдонимом");
     }
 
     /// <summary>Real editors give us at most TailLength chars before the caret.</summary>

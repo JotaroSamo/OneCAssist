@@ -358,6 +358,21 @@ internal sealed class CompletionEngine
         return Rank(pool, ctx, max);
     }
 
+    public List<Suggestion> QueryConsole(string full, int caret, bool forced = false, int max = 40, LiveCatalog? catalog = null)
+    {
+        if ((uint)caret > (uint)full.Length) return new();
+        var ctx = CodeContext.Parse(full[..caret]);
+        if (ctx.InStringOrComment) return new();
+        string text = QueryChecks.Mask(full);
+        string before = text[..caret];
+        bool afterOn = QueryCompletion.AfterOn(before);
+        if (!forced && ctx.Prefix.Length == 0 && !ctx.AfterDot && ctx.Sigil != '&' && !afterOn) return new();
+        var pool = QueryCompletion.Pool(before, text, null, _md, console: true, catalog: catalog);
+        if (UseSnippets && !ctx.AfterDot && ctx.Sigil == '\0' && ctx.Prefix.Length >= 2)
+            pool.AddRange(QueryConsoleTemplates.Match(ctx.Prefix));
+        return Rank(pool, ctx, max);
+    }
+
     private IEnumerable<Candidate> PoolFor(string norm, CodeContext ctx, MethodInfo? method, int? caretLine, bool forced)
     {
         IEnumerable<Candidate> pool;

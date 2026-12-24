@@ -246,7 +246,8 @@ internal sealed partial class Assistant : ApplicationContext
     private string StatusText()
     {
         if (!_settings.Enabled) return "● На паузе";
-        if (_trayState != TrayState.Active) return "● Ждёт Конфигуратор";
+        if (_trayState != TrayState.Active) return "● Ждёт редактор 1С";
+        if (!EditorReader.IsConfiguratorForeground(out _)) return "● Активен в консоли запросов";
         return _problemCount > 0 ? $"● Активен · проблем в модуле: {_problemCount}" : "● Активен";
     }
 
@@ -339,15 +340,18 @@ internal sealed partial class Assistant : ApplicationContext
     private void UpdateTrayState(bool force = false)
     {
         var state = !_settings.Enabled ? TrayState.Disabled
-            : EditorReader.IsConfiguratorForeground(out _) ? TrayState.Active : TrayState.Idle;
-        if (!force && state == _trayState) return;
+            : EditorReader.IsEditorForeground(out _) ? TrayState.Active : TrayState.Idle;
+        bool query = state == TrayState.Active && !EditorReader.IsConfiguratorForeground(out _);
+        if (!force && state == _trayState && query == _queryTray) return;
+        _queryTray = query;
         _trayState = state;
         _tray.Icon = _icons[state];
         _tray.Text = state switch
         {
+            TrayState.Active when query => $"OneCAssist {Program.Version} — консоль запросов",
             TrayState.Active when _problemCount > 0 => $"OneCAssist {Program.Version} — активен · проблем: {_problemCount} ({Shortcut(4)})",
-            TrayState.Active => $"OneCAssist {Program.Version} — активен в Конфигураторе",
-            TrayState.Idle => $"OneCAssist {Program.Version} — ждёт Конфигуратор",
+            TrayState.Active => $"OneCAssist {Program.Version} — активен в 1С",
+            TrayState.Idle => $"OneCAssist {Program.Version} — ждёт редактор 1С",
             _ => $"OneCAssist {Program.Version} — на паузе",
         };
         if (state != TrayState.Active)
@@ -366,13 +370,24 @@ internal sealed partial class Assistant : ApplicationContext
         if (_parameter.Visible && !IsModifier(vk)) _parameter.Hide();
         if (vk is not (Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)) _shiftTaps.Reset();
         if (!_settings.Enabled) return false;
-        if (!EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return false; }
+        bool query = !EditorReader.IsConfiguratorForeground(out _);
+        if (query && !EditorReader.IsEditorForeground(out _))
+        {
+            HideAll();
+            _stops = null;
+            if (IsCharKey(vk) && !Native.IsDown(Native.VK_CONTROL) && !Native.IsDown(Native.VK_MENU) &&
+                EditorReader.IsClientForeground()) Request(open: true);
+            return false;
+        }
+        if (!query) { EditorReader.ForgetQuery(); _stops = null; }
+        if (_popup.Visible && _shownDocument.Query != query || _nav.Visible && (_queryMenu != null) != query)
+            HideAll();
 
         bool ctrl = Native.IsDown(Native.VK_CONTROL), alt = Native.IsDown(Native.VK_MENU);
         bool win = Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
         bool shift = Native.IsDown(Native.VK_SHIFT);
         bool plain = !ctrl && !alt && !win && !shift;
-        if (_settings.DoubleShiftSearch && !_expanding && !_nav.Visible && plain &&
+        if (!query && _settings.DoubleShiftSearch && !_expanding && !_nav.Visible && plain &&
             vk is Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)
             _shiftTaps.Down(vk, Native.GetForegroundWindow(), Environment.TickCount64);
 
@@ -409,7 +424,28 @@ internal sealed partial class Assistant : ApplicationContext
             Interlocked.Increment(ref _hintGen);
             Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); // also Ctrl+V, Delete: the text may change without a list request
         }
-        if (_hint.Visible && !IsModifier(vk))
+        if (query && !IsModifier(vk))
+        {
+            HideHint();
+            if (alt && !ctrl && !win && !shift && vk == Keys.Return ||
+                ctrl && alt && !shift && !win && !Native.IsDown(Native.VK_RMENU) && CommandKey(vk) == Command.Format)
+            {
+                HideAll();
+                _stops = null;
+                if (!ctrl) TextInserter.MaskAlt();
+                QueueWorker(seq => QueryCommand(seq, ctrl));
+                return true;
+            }
+            if (!_popup.Visible && plain && vk == Keys.Tab && _stops is { } stops)
+            {
+                _stops = null;
+                HideAll();
+                QueueWorker(seq => AdvanceQuery(seq, stops));
+                return true;
+            }
+            if (vk is Keys.Escape or Keys.Tab && !_popup.Visible || win || alt || ctrl) _stops = null;
+        }
+        if (!query && _hint.Visible && !IsModifier(vk))
         {
             if (alt && !ctrl && !win && vk == Keys.Return && _hintFix != null)
             {
@@ -422,27 +458,27 @@ internal sealed partial class Assistant : ApplicationContext
             HideHint();
         }
 
-        if (plain && vk == Keys.F2 && _settings.RenameOnF2)
+        if (!query && plain && vk == Keys.F2 && _settings.RenameOnF2)
         {
             HideAll();
             QueueCommand(Command.Rename);
             return true;
         }
-        if (plain && vk == Keys.F12 && _settings.DefinitionOnF12)
+        if (!query && plain && vk == Keys.F12 && _settings.DefinitionOnF12)
         {
             HideAll();
             QueueCommand(Command.Definition);
             return true;
         }
         bool altGr = Native.IsDown(Native.VK_RMENU); // AltGr arrives as Ctrl+Alt: it types ґ, ę, € on some layouts
-        if (!altGr && HandleEditKey(vk, ctrl, alt, shift, win)) return true;
-        if (ctrl && alt && shift && !win && !altGr && vk == Keys.E)
+        if (!query && !altGr && HandleEditKey(vk, ctrl, alt, shift, win)) return true;
+        if (!query && ctrl && alt && shift && !win && !altGr && vk == Keys.E)
         {
             HideAll();
             QueueWorker(PreviewQuality);
             return true;
         }
-        if (ctrl && alt && !shift && !win && !altGr)
+        if (!query && ctrl && alt && !shift && !win && !altGr)
         {
             Command? cmd = CommandKey(vk);
             if (cmd != null) { HideAll(); QueueCommand(cmd.Value); return true; }
@@ -477,9 +513,9 @@ internal sealed partial class Assistant : ApplicationContext
 
         if (ctrl && alt && !altGr && vk == Keys.Space) { Request(open: true, forced: true); return true; }
         if (IsModifier(vk)) return false;
-        if (ctrl || alt || win) { HideAll(); return false; }       // 1C shortcuts: leave them alone
+        if (ctrl || alt || win) { if (query) EditorReader.ForgetQuery(); HideAll(); return false; }
         if (vk == Keys.Back) { Request(open: false); return false; } // update list / parameter info, don't open
-        if (IsCharKey(vk)) { Request(open: true); ObserveTyping(vk, shift); return false; }
+        if (IsCharKey(vk)) { Request(open: true); if (!query) ObserveTyping(vk, shift); return false; }
         if (vk is Keys.Left or Keys.Right or Keys.Home or Keys.End)
         {
             HidePopup();
@@ -488,7 +524,8 @@ internal sealed partial class Assistant : ApplicationContext
         }
 
         HideAll(); // Up/Down without list, Enter, Delete, F-keys...
-        if (plain && vk == Keys.Return) ObserveTyping(vk, false);
+        if (query && vk is Keys.Tab or Keys.Escape) EditorReader.ForgetQuery();
+        if (!query && plain && vk == Keys.Return) ObserveTyping(vk, false);
         return false;
     }
 
@@ -512,9 +549,14 @@ internal sealed partial class Assistant : ApplicationContext
         _caretCheck = true; // a click moves the caret
         Interlocked.Increment(ref _hintGen); // scrolling also invalidates the underline coordinates
         if (_hint.Visible && !_popup.Visible && !_nav.Visible) _hint.BeginInvoke(HideHint);
-        if (!_popup.Visible && !_doc.Visible && !_sig.Visible && !_nav.Visible) return;
         if (_popup.Visible && _popup.Bounds.Contains(p) || _doc.Visible && _doc.Bounds.Contains(p)
             || _nav.Visible && _nav.Bounds.Contains(p)) return; // our own windows
+        if (!wheel)
+        {
+            EditorReader.ForgetQuery();
+            _stops = null;
+        }
+        if (!_popup.Visible && !_doc.Visible && !_sig.Visible && !_nav.Visible) return;
         HideAll(); // click elsewhere in the module / another pane, or scrolling the editor
     }
 
@@ -545,6 +587,7 @@ internal sealed partial class Assistant : ApplicationContext
     /// <summary>Keys while the navigation list is open: arrows move, letters filter, Enter jumps, Esc closes.</summary>
     private bool HandleNavKey(Keys vk, bool ctrl, bool alt, bool win, bool shift)
     {
+        if (_queryMenu != null) return HandleQueryMenuKey(vk, ctrl, alt, win, shift);
         if (_batch != null) return HandleBatchKey(vk, ctrl, alt, win);
         if (IsModifier(vk)) return false;
         if (_previewPlan != null)
@@ -614,6 +657,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void HideNav()
     {
+        _queryMenu = null;
         _batch = null;
         _search = null;
         Interlocked.Increment(ref _filterGen);
@@ -634,7 +678,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void ShowHint(Problem? p, Rectangle caret, string? type, Rectangle underline)
     {
         if (!_settings.Enabled || _popup.Visible || _sig.Visible || _nav.Visible || _peekOpen || caret.IsEmpty) return;
-        if (!EditorReader.IsConfiguratorForeground(out _)) return;
+        if (!EditorReader.IsEditorForeground(out _)) return;
         if (p == null || !_settings.ShowProblemHint)
         {
             _hintFix = null;
@@ -787,6 +831,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void NavAccept(Suggestion s)
     {
         if (!_nav.Visible || !ReferenceEquals(_nav.Selected, s)) return;
+        if (_queryMenu != null) { QueryMenuClick(s); return; }
         if (_batch != null) { ToggleBatch(s.Candidate.Index); return; }
         if (_previewPlan != null) { ToggleRename(s.Candidate.Index); return; }
         if (_renaming) return;
@@ -844,7 +889,8 @@ internal sealed partial class Assistant : ApplicationContext
     private void ShowResult(RefreshResult r)
     {
         if (r.Seq != Volatile.Read(ref _seq)) return;                // a newer keystroke is being processed
-        if (!_settings.Enabled || !EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return; }
+        if (!_settings.Enabled || !EditorReader.IsEditorForeground(out var pid) ||
+            r.Document.Valid && r.Document.ProcessId != pid) { HideAll(); return; }
 
         // parameter info
         if (_settings.ShowSignature && r.Signature != null && !r.Caret.IsEmpty) _sig.ShowAbove(r.Caret, r.Signature);
@@ -948,6 +994,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void DoRefresh(int seq, bool open, bool forced)
     {
+        if (!EditorReader.IsConfiguratorForeground(out _)) { RefreshQuery(seq, open, forced); return; }
         var sw = Stopwatch.StartNew();
         var snap = EditorReader.Read();
         NativeCompletion? native = null;
@@ -1035,10 +1082,14 @@ internal sealed partial class Assistant : ApplicationContext
     private void IdleReindex()
     {
         long last = Volatile.Read(ref _lastKeyTicks);
-        if (Environment.TickCount64 - last < (FastHintPending ? 180 : 700)) return;
         try
         {
-            if (!EditorReader.IsConfiguratorForeground(out uint pid)) return;
+            if (!EditorReader.IsConfiguratorForeground(out uint pid))
+            {
+                if (_settings.Enabled) IdleQuery();
+                return;
+            }
+            if (Environment.TickCount64 - last < (FastHintPending ? 180 : 700)) return;
             UpdateCatalog(pid);
             if (_dirty || last != _keyTicksIndexed) // also Ctrl+V, Ctrl+Z, Delete: edits that requested no list
             {
@@ -1125,7 +1176,14 @@ internal sealed partial class Assistant : ApplicationContext
     private bool Fresh(int seq) => seq == Volatile.Read(ref _seq);
 
     private void Message(int seq, string title, string text, Rectangle caret) =>
-        PostUi(() => ShowNav(seq, title, new List<NavItem> { new(-1, 0, text, "", CandidateKind.Hint) }, caret));
+        PostUi(() =>
+        {
+            if (!Fresh(seq) || !_settings.Enabled) return;
+            if (EditorReader.IsConfiguratorForeground(out _))
+                ShowNav(seq, title, new List<NavItem> { new(-1, 0, text, "", CandidateKind.Hint) }, caret);
+            else if (EditorReader.IsEditorForeground(out _))
+                _tray.ShowBalloonTip(3000, title, text, ToolTipIcon.Info);
+        });
 
     private void DoCommand(Command cmd, int seq)
     {
@@ -1471,6 +1529,7 @@ internal sealed partial class Assistant : ApplicationContext
         string expected = model.Text[..offset] + newText + model.Text[(offset + oldText.Length)..];
 
         // clipboard first: the slow part (copying the user's data) must not sit between checking the selection and Ctrl+V
+        RestoreQueryCopy();
         var saved = ClipboardSwap.OnSta(ClipboardSwap.Save, readOnly: true);
         if (saved is not { Ok: true })
         {
@@ -1478,7 +1537,8 @@ internal sealed partial class Assistant : ApplicationContext
             return false;
         }
         if (!Current() || !ClipboardSwap.Unchanged(saved.Stamp)) return false;
-        bool uia = EditorReader.Select(snap.Pattern, l1, c1, l2, c2, oldText.Length > 0 ? oldText : null);
+        bool uia = EditorReader.Select(snap.Pattern, l1, c1, l2, c2, oldText.Length > 0 ? oldText : null,
+            Current, beforeText);
         string got = uia ? oldText : "";
         if (!uia && arrowFallback && c1 == 0 && c2 == model.Lines[l2].Length)
         {
@@ -1778,7 +1838,7 @@ internal sealed partial class Assistant : ApplicationContext
         for (int attempt = 0; attempt < 3; attempt++)
         {
             Thread.Sleep(30);
-            snap = EditorReader.Read();
+            snap = EditorReader.ReadActive();
             if (snap == null || !MayReplay(job.Document, snap.Document, job.Seq, Volatile.Read(ref _seq), snap.Collapsed)) return;
             ctx = CodeContext.Parse(snap.Before);
             if (ctx.Prefix.StartsWith(job.ShownPrefix, StringComparison.OrdinalIgnoreCase)) break;
@@ -1809,7 +1869,11 @@ internal sealed partial class Assistant : ApplicationContext
                 eat += expr.Length + 1;
             }
             BeginExpansion(job.Seq);
-            try { ExpandSnippet(job.Snippet, snap!, eat, tail, job.Seq); }
+            try
+            {
+                if (job.Document.Query) ExpandQuery(job.Snippet.Body, snap!, eat, tail, job.Seq);
+                else ExpandSnippet(job.Snippet, snap!, eat, tail, job.Seq);
+            }
             finally { FinishExpansion(job.Document); }
             _engine.Usage.Record(job.Text);
             _indexedAt = DateTime.MinValue;
@@ -1901,7 +1965,7 @@ internal sealed partial class Assistant : ApplicationContext
     {
         for (int i = 0; i < tries; i++)
         {
-            if (stillCurrent?.Invoke() == false || !EditorReader.IsConfiguratorForeground(out uint fg) ||
+            if (stillCurrent?.Invoke() == false || !EditorReader.IsEditorForeground(out uint fg) ||
                 fg != (uint)document.ProcessId) return false;
             bool mods = Native.IsDown(Native.VK_SHIFT) || Native.IsDown(Native.VK_CONTROL) || Native.IsDown(Native.VK_MENU)
                         || Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
@@ -1927,7 +1991,7 @@ internal sealed partial class Assistant : ApplicationContext
         lock (_typeAhead) { _expanding = false; keys = new List<(Keys, bool)>(_typeAhead); _typeAhead.Clear(); }
         if (keys.Count == 0 || !ReadyToType(document)) return;
         // A failed paste may leave an entire method selected. Never replay typing over it.
-        var current = EditorReader.Read();
+        var current = EditorReader.ReadActive();
         if (current == null || !MayReplay(document, current.Document, _expansionSeq,
                 Volatile.Read(ref _seq), current.Collapsed)) return;
         if (replayAt != null && !replayAt(current))
@@ -1948,6 +2012,7 @@ internal sealed partial class Assistant : ApplicationContext
         _mouse?.Dispose();
         _engine.Usage.Save();
         _tray.Visible = false;
+        RestoreQueryCopy();
         _tray.Dispose();
         _popup.Dispose();
         _doc.Dispose();
