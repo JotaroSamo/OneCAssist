@@ -60,7 +60,8 @@ internal sealed class MdObject
     public List<MdForm> Forms = new();
     public string? ObjectModulePath, ManagerModulePath, ModulePath;
     public List<MdMethod> ExportMethods = new();            // export methods of manager module / common module
-    public bool Server, Client, ServerCall, Global;         // common module flags
+    public bool Server, Client, ServerCall, Global;         // common module flags; Client: managed or ordinary
+    public bool OrdinaryClient;                             // the thick client has the server's functions too
     public string Periodicity = "";                         // information register periodicity
     public bool RecorderSubordinate;                        // information register: WriteMode = RecorderSubordinate
     public string RegisterType = "";                        // accumulation register: Balance / Turnovers

@@ -18,10 +18,11 @@ internal sealed partial class Assistant
 
     // The completion worker owns the snapshot. A single background MTA task reads UIA
     // without holding up keystrokes, even if a large tree takes seconds to enumerate.
-    private void UpdateCatalog(uint pid)
+    private void UpdateCatalog(uint pid, bool query = false)
     {
         var owner = (Pid: pid, Window: Native.GetForegroundWindow());
-        if (!_settings.Enabled || !EditorReader.IsConfiguratorForeground(out uint current) || current != pid ||
+        if (!_settings.Enabled || !EditorReader.IsEditorForeground(out uint current) || current != pid ||
+            query == EditorReader.IsConfiguratorForeground(out _) ||
             owner.Window != Native.GetForegroundWindow()) return;
         if (_catalogOwner != owner || !_settings.LiveMetadata || _engine.Metadata != null)
         {
@@ -50,6 +51,7 @@ internal sealed partial class Assistant
         _scanOwner = owner;
         _scan = Task.Run(() =>
         {
+            if (query) return QueryDesigner.Read((int)pid);
             try
             {
                 var root = AutomationElement.FromHandle(owner.Window);

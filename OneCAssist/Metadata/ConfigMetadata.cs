@@ -212,6 +212,7 @@ internal sealed class ConfigMetadata
             case MdKind.CommonModule:
                 o.Server = Bool(props, "Server");
                 o.Client = Bool(props, "ClientManagedApplication") || Bool(props, "ClientOrdinaryApplication");
+                o.OrdinaryClient = Bool(props, "ClientOrdinaryApplication");
                 o.ServerCall = Bool(props, "ServerCall");
                 o.Global = Bool(props, "Global");
                 break;

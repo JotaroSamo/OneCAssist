@@ -114,6 +114,8 @@ internal sealed class PopupForm : NoActivateForm
             if (textW >= S(820)) break;
         }
         int width = TextX + textW + S(28) + Math.Min(detailW, S(240)) + Pad + S(10);
+        if (ShowFooter && ToggleOnClick && FooterText != null)
+            width = Math.Max(width, MeasureLabel(_details, FooterText, f.UiSmall) + S(104));
         width = Math.Clamp(Math.Max(width, _stickyWidth), S(ShowFooter ? 326 : 200), S(820));
         _stickyWidth = width; // don't shrink while typing: the list must not jump
         int rows = Math.Min(items.Count, MaxVisible);

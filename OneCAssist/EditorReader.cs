@@ -4,12 +4,13 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
 
 namespace OneCAssist;
 
-internal readonly record struct DocumentId(int ProcessId, string RuntimeId)
+internal readonly record struct DocumentId(int ProcessId, string RuntimeId, bool Query = false)
 {
     internal bool Valid => ProcessId > 0 && !string.IsNullOrEmpty(RuntimeId);
     internal bool Matches(DocumentId other) => Valid && this == other;
@@ -105,7 +106,9 @@ internal static class EditorReader
             || title.Contains("Designer", StringComparison.OrdinalIgnoreCase); // English interface
     }
 
-    public static bool IsOneCProcess(uint pid)
+    public static bool IsOneCProcess(uint pid) => ProcessKind(pid) is "1cv8" or "1cv8t";
+
+    private static string ProcessKind(uint pid)
     {
         if (!ProcNames.TryGetValue(pid, out var e) || (DateTime.UtcNow - e.at).TotalSeconds > 30)
         {
@@ -114,8 +117,63 @@ internal static class EditorReader
             e = (name, DateTime.UtcNow);
             ProcNames[pid] = e;
         }
-        return e.name is "1cv8" or "1cv8t"; // 1cv8t = training edition
+        return e.name;
     }
+
+    // The thin client uses one HWND for many controls. Only the worker may confirm
+    // a focused query document. A short lease lets the hook reject other controls.
+    private sealed record Focus(IntPtr Window, DocumentId Document, long At, int Generation);
+    private static volatile Focus? _query;
+    private static int _focusGeneration;
+    internal static void ForgetQuery()
+    {
+        Interlocked.Increment(ref _focusGeneration);
+        _query = null;
+    }
+    internal static bool IsClientForeground() => !IsConfiguratorForeground(out uint pid) &&
+        ProcessKind(pid) is "1cv8c" or "1cv8ct" or "1cv8" or "1cv8t";
+    internal static bool IsEditorForeground(out uint pid)
+    {
+        if (IsConfiguratorForeground(out pid)) return true;
+        return _query is { } q && q.Generation == Volatile.Read(ref _focusGeneration) && q.Window == Native.GetForegroundWindow() &&
+            q.Document.ProcessId == pid && Environment.TickCount64 - q.At < 1200;
+    }
+
+    internal static bool InQueryForm(AutomationElement editor, uint pid)
+    {
+        var title = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Pane),
+            new OrCondition(new PropertyCondition(AutomationElement.NameProperty, "Консоль запросов"),
+                new PropertyCondition(AutomationElement.NameProperty, "Консоль запросов *")));
+        var parent = editor;
+        for (int i = 0; i < 10; i++)
+        {
+            parent = TreeWalker.RawViewWalker.GetParent(parent);
+            if (parent == null || parent.Current.ProcessId != pid || parent.Current.ControlType == ControlType.Window) break;
+            if (parent.FindFirst(TreeScope.Children, title) is { } label && !label.Current.IsOffscreen) return true;
+        }
+        return false;
+    }
+
+    internal static EditorSnapshot? ReadQuery()
+    {
+        // A click can invalidate focus while the worker is reading the previous editor.
+        int generation = Volatile.Read(ref _focusGeneration);
+        var window = Native.GetForegroundWindow();
+        if (IsConfiguratorForeground(out uint pid) || ProcessKind(pid) is not ("1cv8c" or "1cv8ct" or "1cv8" or "1cv8t"))
+            return null;
+        var pattern = FocusedEditor(pid, out var document, query: true);
+        if (pattern == null || Native.GetForegroundWindow() != window) { ForgetQuery(); return null; }
+        var snap = Read(pattern, (int)pid, document);
+        if (snap == null || generation != Volatile.Read(ref _focusGeneration) || window != Native.GetForegroundWindow())
+        {
+            ForgetQuery();
+            return null;
+        }
+        _query = new(window, document, Environment.TickCount64, generation);
+        return snap;
+    }
+
+    internal static EditorSnapshot? ReadActive() => IsConfiguratorForeground(out _) ? Read() : ReadQuery();
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
@@ -139,7 +197,7 @@ internal static class EditorReader
     }
 
     /// <summary>The module editor that has keyboard focus, or null.</summary>
-    private static TextPattern? FocusedEditor(uint pid, out DocumentId id)
+    private static TextPattern? FocusedEditor(uint pid, out DocumentId id, bool query = false)
     {
         id = default;
         try
@@ -148,7 +206,8 @@ internal static class EditorReader
             if (el == null) return null;
             var cur = el.Current;
             if (cur.ProcessId != pid || cur.ControlType != ControlType.Document) return null;
-            id = new DocumentId((int)pid, string.Join(".", el.GetRuntimeId()));
+            if (query && !InQueryForm(el, pid)) return null;
+            id = new DocumentId((int)pid, string.Join(".", el.GetRuntimeId()), query);
             if (!id.Valid) return null;
             return el.TryGetCurrentPattern(TextPattern.Pattern, out var p) ? (TextPattern)p : null;
         }
@@ -156,8 +215,9 @@ internal static class EditorReader
     }
 
     internal static bool IsFocused(DocumentId document) =>
-        IsConfiguratorForeground(out uint pid) && pid == document.ProcessId &&
-        FocusedEditor(pid, out var current) != null && document.Matches(current);
+        document.Query ? ReadQuery()?.Document == document :
+            IsConfiguratorForeground(out uint pid) && pid == document.ProcessId &&
+            FocusedEditor(pid, out var current) != null && document.Matches(current);
 
     public static EditorSnapshot? Read()
     {

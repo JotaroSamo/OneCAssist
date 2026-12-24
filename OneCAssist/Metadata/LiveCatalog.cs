@@ -13,11 +13,14 @@ internal sealed class LiveCatalog
     private readonly Dictionary<string, List<string>> _groups = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> _fields = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> _tables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string>> _enumValues = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<string> EnumValues(string name) => _enumValues.GetValueOrDefault(name) ?? Enumerable.Empty<string>();
     internal IEnumerable<(string path, string name, string kind)> Children =>
         _fields.SelectMany(p => p.Value.Select(n => (p.Key, n, "Реквизит")))
             .Concat(_tables.SelectMany(p => p.Value.Select(n => (p.Key, n, "Табличная часть"))));
     internal bool SameAs(LiveCatalog? previous) => previous != null &&
-        Equal(_groups, previous._groups) && Equal(_fields, previous._fields) && Equal(_tables, previous._tables);
+        Equal(_groups, previous._groups) && Equal(_fields, previous._fields) && Equal(_tables, previous._tables) &&
+        Equal(_enumValues, previous._enumValues);
 
     private static bool Equal(Dictionary<string, List<string>> left, Dictionary<string, List<string>> right) =>
         left.Count == right.Count && left.All(p => right.TryGetValue(p.Key, out var names) && p.Value.SequenceEqual(names));
@@ -88,9 +91,25 @@ internal sealed class LiveCatalog
                     if (row.Expanded) break;
                     continue;
                 }
-                if (!row.Branch || !Identifier(row.Name)) break;
+                // UIA can expose a sibling enum as a leaf after a fully bounded expanded enum.
+                if ((!row.Branch && section != "Перечисления") || !Identifier(row.Name)) break;
                 names.Add(row.Name);
                 if (!row.Expanded) continue;
+                if (section == "Перечисления" && i + 1 < stop && rows[i + 1].Name == "Значения")
+                {
+                    int j = i + 2;
+                    var values = new List<string>();
+                    if (rows[i + 1].Expanded)
+                        while (j < stop && !rows[j].Branch && rows[j].Name != "Формы" && Identifier(rows[j].Name))
+                            values.Add(rows[j++].Name);
+                    if (j >= stop || rows[j].Name != "Формы") break;
+                    if (values.Count > 0) catalog._enumValues[row.Name] = values;
+                    // Resume at the next sibling only after the complete, closed set of child sections.
+                    if (j + 2 >= stop || rows[j].Expanded || rows[j + 1].Name != "Команды" || rows[j + 1].Expanded ||
+                        rows[j + 2].Name != "Макеты" || rows[j + 2].Expanded) break;
+                    i = j + 2;
+                    continue;
+                }
                 // Only consume an unambiguous, fully bounded attributes section.
                 if (section is "Справочники" or "Документы" && i + 2 < stop && rows[i + 1].Name == "Реквизиты")
                 {

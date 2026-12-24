@@ -358,6 +358,21 @@ internal sealed class CompletionEngine
         return Rank(pool, ctx, max);
     }
 
+    public List<Suggestion> QueryConsole(string full, int caret, bool forced = false, int max = 40, LiveCatalog? catalog = null)
+    {
+        if ((uint)caret > (uint)full.Length) return new();
+        var ctx = CodeContext.Parse(full[..caret]);
+        if (ctx.InStringOrComment) return new();
+        string text = QueryChecks.Mask(full);
+        string before = text[..caret];
+        bool afterOn = QueryCompletion.AfterOn(before);
+        if (!forced && ctx.Prefix.Length == 0 && !ctx.AfterDot && ctx.Sigil != '&' && !afterOn) return new();
+        var pool = QueryCompletion.Pool(before, text, null, _md, console: true, catalog: catalog);
+        if (UseSnippets && !ctx.AfterDot && ctx.Sigil == '\0' && ctx.Prefix.Length >= 2)
+            pool.AddRange(QueryConsoleTemplates.Match(ctx.Prefix));
+        return Rank(pool, ctx, max);
+    }
+
     private IEnumerable<Candidate> PoolFor(string norm, CodeContext ctx, MethodInfo? method, int? caretLine, bool forced)
     {
         IEnumerable<Candidate> pool;
@@ -366,8 +381,8 @@ internal sealed class CompletionEngine
         else if (ctx.AfterNew)
         {
             pool = _types.Concat(_extras);
-            if (Directives.IsClient(Directives.SideOf(method, _model?.IsFormModule == true)))
-                pool = pool.Where(c => !Directives.ServerOnlyTypes.Contains(c.Text));
+            var side = Directives.SideOf(method, _model?.IsFormModule == true);
+            if (side != ExecSide.Unknown && !(caretLine is int at && _model!.InConditional(at))) pool = pool.Where(c => !Directives.TypeMissing(c.Text, side));
         }
         else if (ctx.AfterDot)
         {
@@ -547,7 +562,7 @@ internal sealed class CompletionEngine
                 if (!known.Contains(c.Text) && !foreign.Contains(c.Text)) list.Add(c);
         }
         var side = Directives.SideOf(method, model?.IsFormModule == true);
-        return side == ExecSide.Unknown ? list : list.Where(c => AvailableOn(c, side));
+        return side == ExecSide.Unknown || caretLine is int at && model!.InConditional(at) ? list : list.Where(c => AvailableOn(c, side));
     }
 
     /// <summary>Client/server rules of form modules: what may be used in a method with this directive.</summary>
@@ -559,8 +574,11 @@ internal sealed class CompletionEngine
             case CandidateKind.Method:
                 var callee = model.FindMethod(c.Text);
                 return callee == null || Directives.CanCall(side, Directives.SideOf(callee, true));
+            case CandidateKind.GlobalFunction:
+                return !Directives.FunctionMissing(c.Text, side);
             case CandidateKind.GlobalProperty:
-                return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text));
+                return !(Directives.IsClient(side) && Directives.ServerOnlyGlobals.Contains(c.Text) ||
+                         Directives.IsServer(side) && Directives.ClientOnlyGlobals.Contains(c.Text));
             case CandidateKind.Field when model.Owner?.Form != null:
                 return !Directives.NoContext(side); // form attributes
             case CandidateKind.Metadata when _md?.Config.Find(OneCAssist.Metadata.MdKind.CommonModule, c.Text) is { } cm:

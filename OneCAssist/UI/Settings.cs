@@ -57,8 +57,7 @@ internal sealed class Settings
     public bool AlignAssignments { get; set; }       // formatter: line up '=' in blocks of assignments
     public bool KeywordCase { get; set; } = true;    // formatter: canonical case of keywords and global functions
 
-    private static string PathName => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "settings.json");
+    private static string PathName => AppPaths.Data("settings.json");
 
     public static Settings Load()
     {

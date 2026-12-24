@@ -35,6 +35,14 @@ internal static partial class SelfTest
         Check(!NativeCompletion.Matches(below, caret, "// Таблица.", true) &&
               !NativeCompletion.Matches(below, caret, "А = \"Таблица.", true) &&
               !NativeCompletion.Matches(below, caret, "Таблица", true), "список 1С: пропуск строк, комментариев и ввода без точки");
+        var old = new Completion.ModuleModel("Процедура А()\n\tБ = 1;\n\tВ\nКонецПроцедуры");
+        Check(old.HasLinesBefore("Процедура А()\n\tБ = 1;\n\tВв", true) &&
+              !old.HasLinesBefore("Процедура А()\n\tТовар = 1;\n\tТ", true) &&
+              !old.HasLinesBefore("\tТовар = 1;\n\tТ", false), "устаревший текст модуля виден и в его начале");
+        var typed = new System.Drawing.Rectangle(caret.X + 24, caret.Y, caret.Width, caret.Height);
+        Check(NativeCompletion.Matches(below, typed, "Таблица.Кол", true, 8) &&
+              !NativeCompletion.Matches(below, typed, "Таблица.Кол", true) &&
+              !NativeCompletion.Matches(below, typed, "Таблица.", true, 8), "список 1С: буквы после точки");
         Check(!NativeCompletion.Matches(below, caret, "Таблица.", false) &&
               !NativeCompletion.Matches(below, System.Drawing.Rectangle.Empty, "Таблица.", true) &&
               !NativeCompletion.Matches(new System.Drawing.Rectangle(40, 100, 200, 200), caret, "Таблица.", true),

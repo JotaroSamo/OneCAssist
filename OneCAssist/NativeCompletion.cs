@@ -42,13 +42,15 @@ internal sealed record NativeCompletion(IntPtr Window, IntPtr Owner, EditorSnaps
                title.Contains("Designer", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static bool Matches(Rectangle list, Rectangle caret, string before, bool collapsed)
+    // The list stays where the dot was while the user types on.
+    internal static bool Matches(Rectangle list, Rectangle caret, string before, bool collapsed, int charWidth = 0)
     {
         if (!collapsed || caret.Height <= 0 || list.Width < 30 || list.Height < 10) return false;
         var ctx = CodeContext.Parse(before);
         int tolerance = Math.Max(6, caret.Height / 2);
-        return ctx.AfterDot && !ctx.InStringOrComment && before.EndsWith('.') &&
-            Math.Abs(list.Left - caret.Left) <= tolerance &&
+        if (!ctx.AfterDot || ctx.InStringOrComment || ctx.Prefix.Length > 0 && charWidth <= 0) return false;
+        int dot = caret.Left - ctx.Prefix.Length * charWidth;
+        return Math.Abs(list.Left - dot) <= tolerance &&
             (Math.Abs(list.Top - caret.Bottom) <= tolerance || Math.Abs(list.Bottom - caret.Top) <= tolerance);
     }
 
@@ -74,7 +76,7 @@ internal sealed record NativeCompletion(IntPtr Window, IntPtr Owner, EditorSnaps
                 !editor.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) continue;
             var id = new DocumentId((int)pid, string.Join(".", editor.GetRuntimeId()));
             var snap = EditorReader.Read((TextPattern)pattern, (int)pid, id);
-            if (snap == null || !id.Valid || !Matches(rect, snap.CaretRect, snap.Before, snap.Collapsed)) continue;
+            if (snap == null || !id.Valid || !Matches(rect, snap.CaretRect, snap.Before, snap.Collapsed, snap.CharWidth)) continue;
             if (match != null) return null;
             match = new(hwnd, owner, snap, list);
         }
@@ -122,7 +124,7 @@ internal sealed record NativeCompletion(IntPtr Window, IntPtr Owner, EditorSnaps
             Thread.Sleep(12);
             var foreground = Native.GetForegroundWindow();
             if (foreground == Window || foreground == IntPtr.Zero) continue;
-            if (foreground != Owner) return false;
+            if (foreground != Owner) { Log.Debug("список 1С: после закрытия активно другое окно"); return false; }
             if (IsWindowVisible(Window) || EditorReader.Read() is not { } snap) continue;
             return Snapshot.Document.Matches(snap.Document) && snap.Collapsed && snap.Before == Snapshot.Before &&
                 snap.After == Snapshot.After && snap.CaretRect == Snapshot.CaretRect &&

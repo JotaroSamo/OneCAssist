@@ -728,6 +728,34 @@ internal sealed class MetadataIndex
         }
     }
 
+    internal static List<(string name, string type, string desc)> StandardQueryFields(string path)
+    {
+        var res = new List<(string, string, string)>();
+        var p = path.Split('.');
+        if (p.Length != 2 || p[1].Length == 0) return res;
+        var k = Kinds.FirstOrDefault(x => string.Equals(x.QueryTable, p[0], StringComparison.OrdinalIgnoreCase));
+        if (k?.Kind is MdKind.Catalog or MdKind.Document)
+            AddStandardFields(res, k, k.Ref + "." + p[1]);
+        return res;
+    }
+
+    private static void AddStandardFields(List<(string, string, string)> res, KindInfo k, string? refType)
+    {
+        if (refType != null) res.Add(("Ссылка", refType, "Ссылка на объект"));
+        switch (k.Kind)
+        {
+            case MdKind.Catalog: case MdKind.ChartOfCharacteristicTypes: case MdKind.ChartOfAccounts: case MdKind.ExchangePlan:
+                res.Add(("Код", "", "Код")); res.Add(("Наименование", "Строка", "Наименование"));
+                res.Add(("ПометкаУдаления", "Булево", "Пометка удаления"));
+                if (k.Kind != MdKind.ExchangePlan) res.Add(("Предопределенный", "Булево", "Предопределённый"));
+                break;
+            case MdKind.Document: case MdKind.BusinessProcess: case MdKind.Task:
+                res.Add(("Номер", "", "Номер")); res.Add(("Дата", "Дата", "Дата")); res.Add(("ПометкаУдаления", "Булево", "Пометка удаления"));
+                if (k.Kind == MdKind.Document) res.Add(("Проведен", "Булево", "Проведён"));
+                break;
+        }
+    }
+
     /// <summary>Fields of a query source "Справочник.Номенклатура[.ТЧ|.ВиртТаблица]" with their 1C types.</summary>
     public List<(string name, string type, string desc)> QueryFields(string path)
     {
@@ -742,18 +770,9 @@ internal sealed class MetadataIndex
 
         if (p.Length == 2)
         {
-            if (refType != null) res.Add(("Ссылка", refType, "Ссылка на объект"));
+            AddStandardFields(res, k, refType);
             switch (k.Kind)
             {
-                case MdKind.Catalog: case MdKind.ChartOfCharacteristicTypes: case MdKind.ChartOfAccounts: case MdKind.ExchangePlan:
-                    res.Add(("Код", "", "Код")); res.Add(("Наименование", "Строка", "Наименование"));
-                    res.Add(("ПометкаУдаления", "Булево", "Пометка удаления"));
-                    if (k.Kind != MdKind.ExchangePlan) res.Add(("Предопределенный", "Булево", "Предопределённый"));
-                    break;
-                case MdKind.Document: case MdKind.BusinessProcess: case MdKind.Task:
-                    res.Add(("Номер", "", "Номер")); res.Add(("Дата", "Дата", "Дата")); res.Add(("ПометкаУдаления", "Булево", "Пометка удаления"));
-                    if (k.Kind == MdKind.Document) res.Add(("Проведен", "Булево", "Проведён"));
-                    break;
                 case MdKind.Enum:
                     res.Add(("Порядок", "Число", "Порядок значения"));
                     break;

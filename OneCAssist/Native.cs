@@ -17,6 +17,7 @@ internal static class Native
 
     /// <summary>Marker in dwExtraInfo of our own SendInput events.</summary>
     public static readonly IntPtr InjectMarker = new(0x1C8A55);
+    public static readonly IntPtr ReplayMarker = new(0x1C8A56); // held keys given back: they update the list like typed ones
 
     [StructLayout(LayoutKind.Sequential)]
     public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }

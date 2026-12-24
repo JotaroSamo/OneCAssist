@@ -104,7 +104,17 @@ internal sealed partial class Assistant : ApplicationContext
     // template expansion: keys typed meanwhile are held and replayed afterwards (guarded by _typeAhead)
     private volatile bool _expanding;
     private int _expansionSeq;
-    private readonly List<(Keys vk, bool shift)> _typeAhead = new();
+    private int _replaySeq = -1;             // the hold whose keys are being given back; its new keys wait for them
+    private int _replayHeld;                 // replayed keys caught by a newer hold: they go before the physical ones
+    private volatile bool _replayStopped;    // a click has moved the caret during the replay
+    private readonly List<(Keys vk, bool shift, bool ctrl)> _typeAhead = new();
+    private int _workerExpansion;            // worker: the hold it is going to finish
+    private volatile bool _holdPlain;        // a plain insertion: short, so Ctrl+S or Esc wait for it too
+    private Func<EditorSnapshot, bool>? _acceptCaret; // worker: refuses the held keys when the caret is not where they belong
+    private bool _pasteSent;                 // worker: ApplyEdit has sent Ctrl+V
+    private uint _badClipboard;              // worker: a clipboard that cannot be saved or is slow; words are typed then
+    private volatile bool _awaitWorker;      // the insertion has not been taken by the worker yet
+    private long _heldSince;                 // UI
 
     public Assistant()
     {
@@ -132,14 +142,16 @@ internal sealed partial class Assistant : ApplicationContext
         _tray.ShowBalloonTip(2500, "OneCAssist запущен",
             "Подсказки работают в редакторе модулей Конфигуратора. Меню — правой кнопкой по иконке.", ToolTipIcon.Info);
 
+        _foreground = new ForegroundWatch(OnForegroundChanged);
         _stateTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _stateTimer.Tick += (_, _) => UpdateTrayState();
+        _stateTimer.Tick += (_, _) => ReleaseStuckAccept();
         _stateTimer.Tick += (_, _) => ScheduleUpdateCheck();
         _stateTimer.Start();
 
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "uia-worker" }; // MTA by default
         _worker.Start();
-        Autostart.RefreshPath();
+        if (!AppPaths.Isolated) Autostart.RefreshPath();
         if (_settings.MetadataPath.Length > 0) LoadMetadata(_settings.MetadataPath);
         Log.Write($"OneCAssist {Program.Version} запущен. Ctrl+Alt+Space — вызвать вручную. Двойной клик по иконке — пауза.");
     }
@@ -246,7 +258,8 @@ internal sealed partial class Assistant : ApplicationContext
     private string StatusText()
     {
         if (!_settings.Enabled) return "● На паузе";
-        if (_trayState != TrayState.Active) return "● Ждёт Конфигуратор";
+        if (_trayState != TrayState.Active) return "● Ждёт редактор 1С";
+        if (!EditorReader.IsConfiguratorForeground(out _)) return "● Активен в консоли запросов";
         return _problemCount > 0 ? $"● Активен · проблем в модуле: {_problemCount}" : "● Активен";
     }
 
@@ -339,21 +352,23 @@ internal sealed partial class Assistant : ApplicationContext
     private void UpdateTrayState(bool force = false)
     {
         var state = !_settings.Enabled ? TrayState.Disabled
-            : EditorReader.IsConfiguratorForeground(out _) ? TrayState.Active : TrayState.Idle;
-        if (!force && state == _trayState) return;
+            : EditorReader.IsEditorForeground(out _) ? TrayState.Active : TrayState.Idle;
+        bool query = state == TrayState.Active && !EditorReader.IsConfiguratorForeground(out _);
+        if (!force && state == _trayState && query == _queryTray) return;
+        _queryTray = query;
         _trayState = state;
         _tray.Icon = _icons[state];
         _tray.Text = state switch
         {
+            TrayState.Active when query => $"OneCAssist {Program.Version} — консоль запросов",
             TrayState.Active when _problemCount > 0 => $"OneCAssist {Program.Version} — активен · проблем: {_problemCount} ({Shortcut(4)})",
-            TrayState.Active => $"OneCAssist {Program.Version} — активен в Конфигураторе",
-            TrayState.Idle => $"OneCAssist {Program.Version} — ждёт Конфигуратор",
+            TrayState.Active => $"OneCAssist {Program.Version} — активен в 1С",
+            TrayState.Idle => $"OneCAssist {Program.Version} — ждёт редактор 1С",
             _ => $"OneCAssist {Program.Version} — на паузе",
         };
         if (state != TrayState.Active)
         {
-            bool pendingList = state == TrayState.Idle && _settings.PreferOwnListAfterDot &&
-                NativeCompletion.IsPopup(out _, out _, out _);
+            bool pendingList = state == TrayState.Idle && _settings.PreferOwnListAfterDot && NativeListBusy;
             HideAll(cancelRefresh: !pendingList);
         }
         _menu?.Refresh();
@@ -366,13 +381,26 @@ internal sealed partial class Assistant : ApplicationContext
         if (_parameter.Visible && !IsModifier(vk)) _parameter.Hide();
         if (vk is not (Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)) _shiftTaps.Reset();
         if (!_settings.Enabled) return false;
-        if (!EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return false; }
+        bool nativeList = NativeCompletion.IsPopup(out _, out _, out _);
+        if (nativeList && !_expanding) { OnNativeListKey(vk); return false; }
+        bool query = !nativeList && !EditorReader.IsConfiguratorForeground(out _);
+        if (query && !EditorReader.IsEditorForeground(out _))
+        {
+            HideAll();
+            _stops = null;
+            if (IsCharKey(vk) && !Native.IsDown(Native.VK_CONTROL) && !Native.IsDown(Native.VK_MENU) &&
+                EditorReader.IsClientForeground()) Request(open: true);
+            return false;
+        }
+        if (!query) { EditorReader.ForgetQuery(); _stops = null; }
+        if (_popup.Visible && _shownDocument.Query != query || _nav.Visible && (_queryMenu != null) != query)
+            HideAll();
 
         bool ctrl = Native.IsDown(Native.VK_CONTROL), alt = Native.IsDown(Native.VK_MENU);
         bool win = Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
         bool shift = Native.IsDown(Native.VK_SHIFT);
         bool plain = !ctrl && !alt && !win && !shift;
-        if (_settings.DoubleShiftSearch && !_expanding && !_nav.Visible && plain &&
+        if (!query && _settings.DoubleShiftSearch && !_expanding && !_nav.Visible && plain &&
             vk is Keys.LShiftKey or Keys.RShiftKey or Keys.ShiftKey)
             _shiftTaps.Down(vk, Native.GetForegroundWindow(), Environment.TickCount64);
 
@@ -382,15 +410,18 @@ internal sealed partial class Assistant : ApplicationContext
             if (IsModifier(vk)) return false;
             lock (_typeAhead)
             {
-                if (_expanding)
+                bool replaying = _replaySeq == _expansionSeq; // the given back keys change _seq themselves
+                if (_expanding && !(_hook.Replayed && replaying)) // a key given back is handled below like a typed one
                 {
-                    if (!Fresh(_expansionSeq)) return false;
-                    if (!CanBuffer(ctrl, alt, win) || vk == Keys.Escape)
+                    if (!replaying && !Fresh(_expansionSeq)) return false;
+                    if (!(_holdPlain ? CanBuffer(false, alt, win) : CanBuffer(ctrl, alt, win) && vk != Keys.Escape))
                     {
+                        _replayStopped = true;
                         Interlocked.Increment(ref _seq); // cancel without trapping shortcuts
                         return false;
                     }
-                    _typeAhead.Add((vk, shift));
+                    if (_hook.Replayed) _typeAhead.Insert(Math.Min(_replayHeld++, _typeAhead.Count), (vk, shift, ctrl));
+                    else _typeAhead.Add((vk, shift, ctrl));
                     return true;
                 }
             }
@@ -405,11 +436,37 @@ internal sealed partial class Assistant : ApplicationContext
         if (_nav.Visible && HandleNavKey(vk, ctrl, alt, win, shift)) return true;
         if (!IsModifier(vk))
         {
+            _typedLast = !ctrl && !alt && !win && (IsCharKey(vk) || vk == Keys.Back);
+            _nativeWanted = ctrl && !alt && !win && vk == Keys.Space;
+        }
+        if (!IsModifier(vk))
+        {
             _caretCheck = true;
             Interlocked.Increment(ref _hintGen);
             Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); // also Ctrl+V, Delete: the text may change without a list request
         }
-        if (_hint.Visible && !IsModifier(vk))
+        if (query && !IsModifier(vk))
+        {
+            HideHint();
+            if (alt && !ctrl && !win && !shift && vk == Keys.Return ||
+                ctrl && alt && !shift && !win && !Native.IsDown(Native.VK_RMENU) && CommandKey(vk) == Command.Format)
+            {
+                HideAll();
+                _stops = null;
+                if (!ctrl) TextInserter.MaskAlt();
+                QueueWorker(seq => QueryCommand(seq, ctrl));
+                return true;
+            }
+            if (!_popup.Visible && plain && vk == Keys.Tab && _stops is { } stops)
+            {
+                _stops = null;
+                HideAll();
+                QueueWorker(seq => AdvanceQuery(seq, stops));
+                return true;
+            }
+            if (vk is Keys.Escape or Keys.Tab && !_popup.Visible || win || alt || ctrl) _stops = null;
+        }
+        if (!query && _hint.Visible && !IsModifier(vk))
         {
             if (alt && !ctrl && !win && vk == Keys.Return && _hintFix != null)
             {
@@ -422,27 +479,27 @@ internal sealed partial class Assistant : ApplicationContext
             HideHint();
         }
 
-        if (plain && vk == Keys.F2 && _settings.RenameOnF2)
+        if (!query && plain && vk == Keys.F2 && _settings.RenameOnF2)
         {
             HideAll();
             QueueCommand(Command.Rename);
             return true;
         }
-        if (plain && vk == Keys.F12 && _settings.DefinitionOnF12)
+        if (!query && plain && vk == Keys.F12 && _settings.DefinitionOnF12)
         {
             HideAll();
             QueueCommand(Command.Definition);
             return true;
         }
         bool altGr = Native.IsDown(Native.VK_RMENU); // AltGr arrives as Ctrl+Alt: it types ґ, ę, € on some layouts
-        if (!altGr && HandleEditKey(vk, ctrl, alt, shift, win)) return true;
-        if (ctrl && alt && shift && !win && !altGr && vk == Keys.E)
+        if (!query && !altGr && HandleEditKey(vk, ctrl, alt, shift, win)) return true;
+        if (!query && ctrl && alt && shift && !win && !altGr && vk == Keys.E)
         {
             HideAll();
             QueueWorker(PreviewQuality);
             return true;
         }
-        if (ctrl && alt && !shift && !win && !altGr)
+        if (!query && ctrl && alt && !shift && !win && !altGr)
         {
             Command? cmd = CommandKey(vk);
             if (cmd != null) { HideAll(); QueueCommand(cmd.Value); return true; }
@@ -477,9 +534,9 @@ internal sealed partial class Assistant : ApplicationContext
 
         if (ctrl && alt && !altGr && vk == Keys.Space) { Request(open: true, forced: true); return true; }
         if (IsModifier(vk)) return false;
-        if (ctrl || alt || win) { HideAll(); return false; }       // 1C shortcuts: leave them alone
+        if (ctrl || alt || win) { if (query) EditorReader.ForgetQuery(); HideAll(); return false; }
         if (vk == Keys.Back) { Request(open: false); return false; } // update list / parameter info, don't open
-        if (IsCharKey(vk)) { Request(open: true); ObserveTyping(vk, shift); return false; }
+        if (IsCharKey(vk)) { Request(open: true); if (!query) ObserveTyping(vk, shift); return false; }
         if (vk is Keys.Left or Keys.Right or Keys.Home or Keys.End)
         {
             HidePopup();
@@ -488,7 +545,8 @@ internal sealed partial class Assistant : ApplicationContext
         }
 
         HideAll(); // Up/Down without list, Enter, Delete, F-keys...
-        if (plain && vk == Keys.Return) ObserveTyping(vk, false);
+        if (query && vk is Keys.Tab or Keys.Escape) EditorReader.ForgetQuery();
+        if (!query && plain && vk == Keys.Return) ObserveTyping(vk, false);
         return false;
     }
 
@@ -508,13 +566,18 @@ internal sealed partial class Assistant : ApplicationContext
     {
         if (_parameter.Visible) _parameter.Hide();
         _shiftTaps.Reset();
-        if (!wheel) { Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
+        if (!wheel) { _replayStopped = true; Interlocked.Increment(ref _seq); Volatile.Write(ref _lastKeyTicks, Environment.TickCount64); }
         _caretCheck = true; // a click moves the caret
         Interlocked.Increment(ref _hintGen); // scrolling also invalidates the underline coordinates
         if (_hint.Visible && !_popup.Visible && !_nav.Visible) _hint.BeginInvoke(HideHint);
-        if (!_popup.Visible && !_doc.Visible && !_sig.Visible && !_nav.Visible) return;
         if (_popup.Visible && _popup.Bounds.Contains(p) || _doc.Visible && _doc.Bounds.Contains(p)
             || _nav.Visible && _nav.Bounds.Contains(p)) return; // our own windows
+        if (!wheel)
+        {
+            EditorReader.ForgetQuery();
+            _stops = null;
+        }
+        if (!_popup.Visible && !_doc.Visible && !_sig.Visible && !_nav.Visible) return;
         HideAll(); // click elsewhere in the module / another pane, or scrolling the editor
     }
 
@@ -545,6 +608,7 @@ internal sealed partial class Assistant : ApplicationContext
     /// <summary>Keys while the navigation list is open: arrows move, letters filter, Enter jumps, Esc closes.</summary>
     private bool HandleNavKey(Keys vk, bool ctrl, bool alt, bool win, bool shift)
     {
+        if (_queryMenu != null) return HandleQueryMenuKey(vk, ctrl, alt, win, shift);
         if (_batch != null) return HandleBatchKey(vk, ctrl, alt, win);
         if (IsModifier(vk)) return false;
         if (_previewPlan != null)
@@ -614,6 +678,7 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void HideNav()
     {
+        _queryMenu = null;
         _batch = null;
         _search = null;
         Interlocked.Increment(ref _filterGen);
@@ -634,7 +699,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void ShowHint(Problem? p, Rectangle caret, string? type, Rectangle underline)
     {
         if (!_settings.Enabled || _popup.Visible || _sig.Visible || _nav.Visible || _peekOpen || caret.IsEmpty) return;
-        if (!EditorReader.IsConfiguratorForeground(out _)) return;
+        if (!EditorReader.IsEditorForeground(out _)) return;
         if (p == null || !_settings.ShowProblemHint)
         {
             _hintFix = null;
@@ -642,6 +707,7 @@ internal sealed partial class Assistant : ApplicationContext
             else HideHint();
             return;
         }
+        Log.Debug($"показана проблема [{p.Line + 1}]: {p.Message}");
         _hintFix = p.Fix;
         _hintLine = p.Line;
         _hintMessage = p.Message;
@@ -787,6 +853,7 @@ internal sealed partial class Assistant : ApplicationContext
     private void NavAccept(Suggestion s)
     {
         if (!_nav.Visible || !ReferenceEquals(_nav.Selected, s)) return;
+        if (_queryMenu != null) { QueryMenuClick(s); return; }
         if (_batch != null) { ToggleBatch(s.Candidate.Index); return; }
         if (_previewPlan != null) { ToggleRename(s.Candidate.Index); return; }
         if (_renaming) return;
@@ -826,7 +893,10 @@ internal sealed partial class Assistant : ApplicationContext
         string insert = m.Candidate.Insert ?? m.Candidate.Text;
         if (!_settings.InsertParens && insert.Length > m.Candidate.Text.Length && insert.StartsWith(m.Candidate.Text) && insert[m.Candidate.Text.Length] == '(')
             insert = m.Candidate.Text;
-        lock (_lock) { _pendingAccept = new AcceptJob(insert, m.Candidate.Text, replaceWord, shown, m.Candidate.Snippet, replayVk, _shownDocument, Volatile.Read(ref _seq)); }
+        int seq = Volatile.Read(ref _seq);
+        _typedLast = false;
+        HoldForAccept(seq, plain: m.Candidate.Snippet == null);
+        lock (_lock) { _pendingAccept = new AcceptJob(insert, m.Candidate.Text, replaceWord, shown, m.Candidate.Snippet, replayVk, _shownDocument, seq); }
         _signal.Set();
     }
 
@@ -844,7 +914,12 @@ internal sealed partial class Assistant : ApplicationContext
     private void ShowResult(RefreshResult r)
     {
         if (r.Seq != Volatile.Read(ref _seq)) return;                // a newer keystroke is being processed
-        if (!_settings.Enabled || !EditorReader.IsConfiguratorForeground(out _)) { HideAll(); return; }
+        if (!_settings.Enabled || !EditorReader.IsEditorForeground(out var pid) ||
+            r.Document.Valid && r.Document.ProcessId != pid)
+        {
+            HideAll(cancelRefresh: !NativeListBusy); // the worker may be closing the 1C list now
+            return;
+        }
 
         // parameter info
         if (_settings.ShowSignature && r.Signature != null && !r.Caret.IsEmpty) _sig.ShowAbove(r.Caret, r.Signature);
@@ -859,6 +934,7 @@ internal sealed partial class Assistant : ApplicationContext
         _shownDocument = r.Document;
         _shownPrefix = r.Prefix;
         _popup.ShowAt(r.Caret, r.Items, r.Prefix.Length, r.CharWidth);
+        if (Log.Verbose) Log.Debug($"показан список [{r.Prefix}]: {string.Join("; ", r.Items.Take(15).Select(i => i.Candidate.Text))}");
     }
 
     // ------------------------------------------------------------------ worker thread
@@ -948,6 +1024,15 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void DoRefresh(int seq, bool open, bool forced)
     {
+        // The list of 1C is a separate foreground window of the Configurator, not a query console.
+        bool Designer() => EditorReader.IsConfiguratorForeground(out _) || NativeCompletion.IsPopup(out _, out _, out _);
+        // No window may be in front for a moment after the 1C list has been closed.
+        for (int i = 0; i < 25 && !Designer() && NativeListBusy && Fresh(seq); i++) Thread.Sleep(20);
+        if (!Designer())
+        {
+            RefreshQuery(seq, open, forced);
+            return;
+        }
         var sw = Stopwatch.StartNew();
         var snap = EditorReader.Read();
         NativeCompletion? native = null;
@@ -959,25 +1044,33 @@ internal sealed partial class Assistant : ApplicationContext
             {
                 if (!NativeCompletion.IsPopup(out _, out _, out _))
                 {
-                    if (snap == null || forced || attempt == 4) break;
+                    if (snap == null || forced || attempt == 2) break; // a later one is reported by ForegroundWatch
                     Thread.Sleep(20);
                     continue;
                 }
                 native = NativeCompletion.Read();
                 if (native != null)
                 {
-                    if (snap != null && !snap.Document.Matches(native.Snapshot.Document)) return;
+                    if (snap != null && !snap.Document.Matches(native.Snapshot.Document)) { YieldToNative(seq); return; }
                     snap = native.Snapshot;
                     break;
                 }
                 Thread.Sleep(20);
             }
-            if (!Fresh(seq) || (native == null && NativeCompletion.IsPopup(out _, out _, out _))) return;
+            if (!Fresh(seq)) return;
+        }
+        if (native == null && NativeCompletion.IsPopup(out _, out _, out _)) { YieldToNative(seq); return; }
+        // The 1C list has just been closed and the editor has no focus yet: the user must not be left without any list.
+        if (snap == null && open && Environment.TickCount64 - _nativeClosedAt < 1000)
+        {
+            snap = EditorAfterClose(seq, null);
+            Log.Debug($"список 1С закрыт, редактор активен={snap != null}");
         }
         if (snap == null) { Post(new RefreshResult(seq, open, Rectangle.Empty, new List<Suggestion>(), "", 0, null)); return; }
         if (native == null && TryTyping(seq, snap)) return;
         long tRead = sw.ElapsedMilliseconds;
 
+        var ctx = CodeContext.Parse(snap.Before);
         _dirty = true;
         // Re-read the whole module at most every 1.5 s; big modules only in typing pauses (IdleReindex),
         // so long modules do not add latency to every keystroke.
@@ -986,21 +1079,36 @@ internal sealed partial class Assistant : ApplicationContext
         bool idle = Environment.TickCount64 - Volatile.Read(ref _lastKeyTicks) > 700;
         if (!_indexedDocument.Matches(snap.Document) || model == null || stale && (model.LineCount < 3000 || idle) || (DateTime.UtcNow - _indexedAt).TotalSeconds > 15)
             Reindex(snap);
-        else if (model.LocateCaretLine(ModuleModel.Normalize(snap.Before), snap.Before.Length < EditorReader.TailLength) == null)
+        else if (ctx.InStringOrComment && model.LineCount < 3000 && QueryCompletion.Extract(ModuleModel.Normalize(snap.Before)) != null || // query text: aliases may follow the caret on the same line
+                 !model.HasLinesBefore(ModuleModel.Normalize(snap.Before), snap.Before.Length < EditorReader.TailLength))
             Reindex(snap); // text before the caret is not in the model: another module or new lines -> stale
         long tIndex = sw.ElapsedMilliseconds;
 
-        var ctx = CodeContext.Parse(snap.Before);
         bool atStart = snap.Before.Length < EditorReader.TailLength;
         var names = PrepareLive(snap, ctx, native);
         var items = _engine.Query(snap.Before, ctx, atStart, forced, nativeNames: names);
         if (native != null)
         {
             // UIA can expose only the first page. Never replace a complete 1C list with a copy of that page.
-            if (!items.Any(i => !i.Candidate.NativeOnly) || !Fresh(seq)) return;
+            if (!Fresh(seq)) return;
+            if (!items.Any(i => !i.Candidate.NativeOnly)) { YieldToNative(seq); return; }
+            Volatile.Write(ref _nativeClosedAt, Environment.TickCount64);
             bool restored = native.Dismiss(() => Fresh(seq) && _settings.Enabled && _settings.PreferOwnListAfterDot);
             Log.Debug($"список 1С после точки: вариантов {items.Count}, редактор активен={restored}");
-            if (!restored) return;
+            if (!restored)
+            {
+                if (!Fresh(seq)) { Log.Debug("список 1С закрыт, но запрос уже отменён"); return; }
+                if (NativeCompletion.IsPopup(out _, out _, out _)) { YieldToNative(seq); return; }
+                // The list is closed, only the focus came back late. Giving up here would leave the user with no list at all.
+                if (EditorAfterClose(seq, snap) is not { } late)
+                {
+                    Log.Debug($"список 1С закрыт, редактор не вернулся, запрос актуален={Fresh(seq)}");
+                    YieldToNative(seq);
+                    return;
+                }
+                if (late.Before != snap.Before || late.After != snap.After) { RequestAgain(seq); return; }
+                snap = late;
+            }
         }
         var sig = _settings.ShowSignature || _settings.ParameterHints ? _engine.Signature(snap.Before, atStart) : null;
         Log.Debug($"prefix='{ctx.Prefix}' dot={ctx.AfterDot} new={ctx.AfterNew} str={ctx.InStringOrComment} -> {items.Count}" +
@@ -1029,16 +1137,20 @@ internal sealed partial class Assistant : ApplicationContext
     }
 
     private bool FastHintPending => _caretCheck && (_settings.ShowProblemHint || _settings.ShowTypeHints) &&
-        _engine.Model is { LineCount: <= 500 };
+        _engine.Model is { LineCount: <= 3000 }; // index + checks: about 60 ms at this size
 
     /// <summary>No keystrokes for a while: bring the model up to date so the next keystroke is fast.</summary>
     private void IdleReindex()
     {
         long last = Volatile.Read(ref _lastKeyTicks);
-        if (Environment.TickCount64 - last < (FastHintPending ? 180 : 700)) return;
         try
         {
-            if (!EditorReader.IsConfiguratorForeground(out uint pid)) return;
+            if (!EditorReader.IsConfiguratorForeground(out uint pid))
+            {
+                if (_settings.Enabled) IdleQuery();
+                return;
+            }
+            if (Environment.TickCount64 - last < (FastHintPending ? 180 : 700)) return;
             UpdateCatalog(pid);
             if (_dirty || last != _keyTicksIndexed) // also Ctrl+V, Ctrl+Z, Delete: edits that requested no list
             {
@@ -1125,7 +1237,14 @@ internal sealed partial class Assistant : ApplicationContext
     private bool Fresh(int seq) => seq == Volatile.Read(ref _seq);
 
     private void Message(int seq, string title, string text, Rectangle caret) =>
-        PostUi(() => ShowNav(seq, title, new List<NavItem> { new(-1, 0, text, "", CandidateKind.Hint) }, caret));
+        PostUi(() =>
+        {
+            if (!Fresh(seq) || !_settings.Enabled) return;
+            if (EditorReader.IsConfiguratorForeground(out _))
+                ShowNav(seq, title, new List<NavItem> { new(-1, 0, text, "", CandidateKind.Hint) }, caret);
+            else if (EditorReader.IsEditorForeground(out _))
+                _tray.ShowBalloonTip(3000, title, text, ToolTipIcon.Info);
+        });
 
     private void DoCommand(Command cmd, int seq)
     {
@@ -1437,10 +1556,12 @@ internal sealed partial class Assistant : ApplicationContext
     /// after telling the user why.
     /// </summary>
     private bool ApplyEdit(EditorSnapshot snap, ModuleModel model, int l1, int c1, int l2, int c2, string oldText, string newText,
-        int seq, string what, bool arrowFallback = false)
+        int seq, string what, bool arrowFallback = false, bool quiet = false)
     {
-        var caret = snap.CaretRect;
+        void Tell(string text) { if (quiet) Log.Debug($"{what}: {text}"); else Message(seq, what, text, snap.CaretRect); }
         bool Current() => ReadyToType(snap.Document, 1) && Fresh(seq);
+        _pasteSent = false;
+        if (quiet && ClipboardSwap.Unchanged(_badClipboard)) return false;
         if (!ReadyToType(snap.Document, 150, () => Fresh(seq)) || !Fresh(seq)) return false;
         string beforeText = snap.Pattern.DocumentRange.GetText(-1);
         if (ModuleModel.Normalize(beforeText) != model.Text) return false;
@@ -1465,20 +1586,30 @@ internal sealed partial class Assistant : ApplicationContext
                 if (actual != model.Text) break;
             }
             if (Fresh(seq) && EditorReader.IsFocused(snap.Document))
-                Message(seq, what, "Не удалось подтвердить вставку «;». Проверьте строку перед повтором", caret);
+                Tell("Не удалось подтвердить вставку «;». Проверьте строку перед повтором");
             return false;
         }
         string expected = model.Text[..offset] + newText + model.Text[(offset + oldText.Length)..];
 
         // clipboard first: the slow part (copying the user's data) must not sit between checking the selection and Ctrl+V
+        RestoreQueryCopy();
+        uint clipboard = ClipboardSwap.Stamp;
+        long saving = Environment.TickCount64;
         var saved = ClipboardSwap.OnSta(ClipboardSwap.Save, readOnly: true);
         if (saved is not { Ok: true })
         {
-            Message(seq, what, "Не удалось сохранить содержимое буфера обмена — правка отменена, чтобы его не потерять", caret);
+            _badClipboard = clipboard;
+            Tell("Не удалось сохранить содержимое буфера обмена — правка отменена, чтобы его не потерять");
+            return false;
+        }
+        if (quiet && Environment.TickCount64 - saving > 400)
+        {
+            _badClipboard = clipboard; // typing is faster than copying this every time
             return false;
         }
         if (!Current() || !ClipboardSwap.Unchanged(saved.Stamp)) return false;
-        bool uia = EditorReader.Select(snap.Pattern, l1, c1, l2, c2, oldText.Length > 0 ? oldText : null);
+        bool uia = EditorReader.Select(snap.Pattern, l1, c1, l2, c2, oldText.Length > 0 ? oldText : null,
+            Current, beforeText);
         string got = uia ? oldText : "";
         if (!uia && arrowFallback && c1 == 0 && c2 == model.Lines[l2].Length)
         {
@@ -1503,35 +1634,50 @@ internal sealed partial class Assistant : ApplicationContext
         {
             if (got.Length > 0 && Current()) TextInserter.Navigate((TextInserter.VK_END, 1)); // drop the wrong selection: nothing must be typed over it
             Log.Write($"{what}: отменено, выделилось {got.Length} символов вместо {oldText.Length}");
-            Message(seq, what, "Не удалось выделить текст в редакторе — повторите (если не поможет, разверните свёрнутые области)", caret);
+            Tell("Не удалось выделить текст в редакторе — повторите (если не поможет, разверните свёрнутые области)");
             return false;
         }
 
         // right before Ctrl+V: still the same selection / caret (a mouse click is not held back like keys)
         bool StillThere() => EditorReader.SelectionIs(snap.Pattern, offset, oldText);
         if (!StillThere() || !Current()) return false;
-        uint stamp = ClipboardSwap.OnSta(() => ClipboardSwap.SetText(newText.Replace("\n", "\r\n"), saved.Stamp));
+        uint stamp = ClipboardSwap.OnSta(() => ClipboardSwap.SetText(newText.Replace("\n", "\r\n"), saved));
         if (stamp == 0)
         {
-            Message(seq, what, "Буфер обмена занят или изменён — правка отменена", caret);
+            Tell("Буфер обмена занят или изменён — правка отменена");
             return false;
         }
         try
         {
             if (snap.Pattern.DocumentRange.GetText(-1) != beforeText ||
                 !StillThere() || !Current() || !ClipboardSwap.Unchanged(stamp)) return false;
+            ClipboardSwap.Settle();
+            if (!StillThere() || !Current() || !ClipboardSwap.Unchanged(stamp)) return false;
+            _pasteSent = true;
             TextInserter.Chord(TextInserter.VK_CONTROL, TextInserter.VK_V);
-            bool pasted = false;
+            bool pasted = false, probed = false;
             for (int i = 0; i < 75 && !pasted; i++)
             {
                 Thread.Sleep(40);
-                pasted = ModuleModel.Normalize(snap.Pattern.DocumentRange.GetText(-1)) == expected;
+                string now = snap.Pattern.DocumentRange.GetText(-1);
+                pasted = ModuleModel.Normalize(now) == expected;
+                if (quiet && i == 10 && now == beforeText && (probed = true) && PasteIgnored(snap, offset, oldText, beforeText, Current))
+                {
+                    Log.Write($"{what}: 1С не приняла вставку из буфера обмена, ввод по символам");
+                    _pasteSent = false;
+                    return false;
+                }
             }
             if (!pasted)
             {
                 _dirty = true;
-                Message(seq, what, "Вставка не подтверждена. Проверьте текст перед повтором", caret);
+                Message(seq, what, "Вставка не подтверждена. Проверьте текст перед повтором", snap.CaretRect);
                 return false;
+            }
+            if (probed) // a late paste: the arrow key has moved the caret past the inserted text
+            {
+                var (l, c) = QueryPosition(expected, offset + newText.Length);
+                if (!EditorReader.Select(snap.Pattern, l, c, l, c, null, Current)) _acceptCaret = _ => false;
             }
         }
         finally
@@ -1771,6 +1917,18 @@ internal sealed partial class Assistant : ApplicationContext
 
     private void DoAccept(AcceptJob job)
     {
+        bool inserted;
+        _workerExpansion = job.Seq;
+        _awaitWorker = false;
+        _acceptCaret = null;
+        try { inserted = InsertAccepted(job); }
+        finally { FinishExpansion(job.Document, _acceptCaret); }
+        if (inserted) ContinueAfter(job);
+    }
+
+    /// <summary>True when a plain (not template) text was typed into the editor.</summary>
+    private bool InsertAccepted(AcceptJob job)
+    {
         // Re-read the prefix instead of trusting the one shown: the user may have typed more since, or 1C may
         // not have processed the last typed character yet (UIA calls can overtake queued keyboard input).
         EditorSnapshot? snap = null;
@@ -1778,8 +1936,19 @@ internal sealed partial class Assistant : ApplicationContext
         for (int attempt = 0; attempt < 3; attempt++)
         {
             Thread.Sleep(30);
-            snap = EditorReader.Read();
-            if (snap == null || !MayReplay(job.Document, snap.Document, job.Seq, Volatile.Read(ref _seq), snap.Collapsed)) return;
+            // 1C may open its own list between the choice and the insertion.
+            bool native = NativeCompletion.IsPopup(out _, out _, out _);
+            if (native) _nativeClosedAt = Environment.TickCount64;
+            if (native && (!_settings.PreferOwnListAfterDot || NativeCompletion.Read()?.Dismiss(() => Fresh(job.Seq)) != true &&
+                NativeCompletion.IsPopup(out _, out _, out _)))
+            {
+                if (attempt < 2 && _settings.PreferOwnListAfterDot && Fresh(job.Seq)) continue;
+                Log.Write("вставка отменена: открыт список 1С");
+                return false;
+            }
+            snap = EditorReader.ReadActive();
+            if (snap == null && Environment.TickCount64 - _nativeClosedAt < 1000) snap = EditorAfterClose(job.Seq, null); // the focus comes back late
+            if (snap == null || !MayReplay(job.Document, snap.Document, job.Seq, Volatile.Read(ref _seq), snap.Collapsed)) return false;
             ctx = CodeContext.Parse(snap.Before);
             if (ctx.Prefix.StartsWith(job.ShownPrefix, StringComparison.OrdinalIgnoreCase)) break;
             if (attempt == 2)
@@ -1787,7 +1956,7 @@ internal sealed partial class Assistant : ApplicationContext
                 // caret moved (click, other window): inserting now would corrupt the text
                 Log.Write($"вставка отменена: ожидался префикс '{job.ShownPrefix}', в редакторе '{ctx.Prefix}'");
                 Replay(job);
-                return;
+                return false;
             }
         }
         int tail = 0;
@@ -1804,22 +1973,31 @@ internal sealed partial class Assistant : ApplicationContext
                 {
                     Log.Write($"постфикс отменён: перед курсором нет «{expr}.{ctx.Prefix}»");
                     Replay(job);
-                    return;
+                    return false;
                 }
                 eat += expr.Length + 1;
             }
-            BeginExpansion(job.Seq);
-            try { ExpandSnippet(job.Snippet, snap!, eat, tail, job.Seq); }
-            finally { FinishExpansion(job.Document); }
+            if (job.Document.Query) ExpandQuery(job.Snippet.Body, snap!, eat, tail, job.Seq);
+            else ExpandSnippet(job.Snippet, snap!, eat, tail, job.Seq);
             _engine.Usage.Record(job.Text);
             _indexedAt = DateTime.MinValue;
-            return;
+            return false;
         }
-        if (!ReadyToType(job.Document) || !Fresh(job.Seq)) return;
-        TextInserter.Replace(ctx.Prefix.Length, tail, job.Insert);
+        if (PasteWord(snap!, ctx.Prefix, tail, job) is not { } pasted)
+        {
+            if (!ReadyToType(job.Document) || !Fresh(job.Seq)) return false;
+            if (Remainder(ctx.Prefix, tail, job.Insert) is { } rest) TextInserter.Replace(0, 0, rest);
+            else TextInserter.Replace(ctx.Prefix.Length, tail, job.Insert);
+        }
+        else if (!pasted) return false;
         _engine.Usage.Record(job.Text);
         _indexedAt = DateTime.MinValue;
         Log.Debug($"accepted '{job.Insert}' replacing '{ctx.Prefix}' (+{tail} after caret)");
+        return true;
+    }
+
+    private void ContinueAfter(AcceptJob job)
+    {
         string insert = job.Insert;
 
         if (insert.EndsWith('.'))
@@ -1849,11 +2027,102 @@ internal sealed partial class Assistant : ApplicationContext
     }
 
     /// <summary>
+    /// Inserts a word as one paste: 1C undoes typed text letter by letter. Null: nothing has been changed, type it
+    /// (a console, a huge module, a clipboard that cannot be saved). False: the text is no longer what we expected.
+    /// </summary>
+    private bool? PasteWord(EditorSnapshot snap, string prefix, int tail, AcceptJob job)
+    {
+        if (job.Document.Query || Remainder(prefix, tail, job.Insert) is { Length: < 2 } || _engine.Model is { LineCount: > 5000 }) return null;
+        var sw = Stopwatch.StartNew();
+        if (!QueryText(snap, out var source, out int caret) || caret < prefix.Length || caret + tail > source.Length) return null;
+        var (line, col) = QueryPosition(source, caret);
+        if (ApplyEdit(snap, new ModuleModel(source), line, col - prefix.Length, line, col + tail, source[(caret - prefix.Length)..(caret + tail)],
+                job.Insert, job.Seq, "Вставка слова", quiet: true))
+        {
+            Log.Debug($"слово вставлено целиком за {sw.ElapsedMilliseconds} мс");
+            return true;
+        }
+        return Untouched(snap, line, col, job.Seq) != null ? null : false;
+    }
+
+    /// <summary>
+    /// Has 1C handled Ctrl+V without pasting anything? Keys are handled in order, so once an arrow key sent after it
+    /// has dropped the selection and the text is still the same, the paste cannot come later.
+    /// </summary>
+    private static bool PasteIgnored(EditorSnapshot snap, int offset, string selected, string text, Func<bool> current)
+    {
+        if (selected.Length == 0 || !current()) return false;
+        TextInserter.Navigate((TextInserter.VK_RIGHT, 1));
+        for (int i = 0; i < 25; i++)
+        {
+            Thread.Sleep(20);
+            if (EditorReader.SelectionIs(snap.Pattern, offset + selected.Length, "")) return snap.Pattern.DocumentRange.GetText(-1) == text;
+        }
+        return false;
+    }
+
+    /// <summary>What is left to type when the word already starts with the typed prefix; null: the prefix has to be replaced.</summary>
+    internal static string? Remainder(string prefix, int tail, string insert) =>
+        tail == 0 && insert.StartsWith(prefix, StringComparison.Ordinal) ? insert[prefix.Length..] : null;
+
+    /// <summary>
+    /// After a failed ApplyEdit: drops the selection it may have left and returns the editor if the text may be typed
+    /// instead. Null once Ctrl+V has been sent: 1C may still process it, and the text would appear twice.
+    /// </summary>
+    private EditorSnapshot? Untouched(EditorSnapshot snap, int line, int col, int seq)
+    {
+        if (_pasteSent)
+        {
+            _acceptCaret = _ => false; // the held keys would land in an unknown place
+            return null;
+        }
+        if (!Fresh(seq) || EditorReader.Read() is not { } now || !now.Document.Matches(snap.Document)) return null;
+        if ((!now.Collapsed || now.Before != snap.Before) && EditorReader.IsFocused(snap.Document))
+        {
+            EditorReader.Select(snap.Pattern, line, col, line, col, null, () => Fresh(seq));
+            now = EditorReader.Read();
+        }
+        return now is { Collapsed: true } && now.Document.Matches(snap.Document) && now.Before == snap.Before && now.After == snap.After ? now : null;
+    }
+
+    /// <summary>
+    /// Inserts a template as one paste, so that one Ctrl+Z takes it back. Typing line by line is the fallback for an
+    /// editor that refuses the selection or a clipboard that cannot be saved: only if the text is still untouched.
+    /// </summary>
+    private void ExpandSnippet(Snippets.Snippet sn, EditorSnapshot snap, int prefixLen, int tail, int seq)
+    {
+        if (!QueryText(snap, out var source, out int caret) || caret < prefixLen || caret + tail > source.Length)
+        {
+            Log.Debug($"шаблон '{sn.Name}': позиция не определена, ввод по строкам");
+            TypeSnippet(sn, snap, prefixLen, tail, seq);
+            return;
+        }
+        int start = caret - prefixLen;
+        var (line, col) = QueryPosition(source, start);
+        var (text, stop) = Snippets.Text(sn.Body, source[(start - col)..start]);
+        if (!ApplyEdit(snap, new ModuleModel(source), line, col, line, col + prefixLen + tail, source[start..(caret + tail)], text, seq, "Шаблон", quiet: true))
+        {
+            if (Untouched(snap, line, col + prefixLen, seq) is { } now) TypeSnippet(sn, now, prefixLen, tail, seq);
+            return;
+        }
+        if (stop < text.Length)
+        {
+            var (l, c) = QueryPosition(source[..start] + text, start + stop);
+            if (!EditorReader.Select(snap.Pattern, l, c, l, c, null, () => Fresh(seq) && EditorReader.IsFocused(snap.Document)))
+            {
+                Log.Write($"шаблон '{sn.Name}': не удалось поставить курсор");
+                _acceptCaret = _ => false; // keys typed for $0 must not land after the template
+            }
+        }
+        Log.Debug($"шаблон '{sn.Name}' вставлен целиком");
+    }
+
+    /// <summary>
     /// Types a template line by line. After each Enter, 1C applies its own auto-indent (and may add '|' inside
     /// a string), so we read the new line back and replace that with our indentation. Then the caret is moved
     /// to the $0 marker with arrow keys.
     /// </summary>
-    private void ExpandSnippet(Snippets.Snippet sn, EditorSnapshot snap, int prefixLen, int tail, int seq)
+    private void TypeSnippet(Snippets.Snippet sn, EditorSnapshot snap, int prefixLen, int tail, int seq)
     {
         var lines = Snippets.Lines(sn.Body);
         string lineBefore = snap.Before[(snap.Before.LastIndexOf('\n') + 1)..];
@@ -1901,7 +2170,7 @@ internal sealed partial class Assistant : ApplicationContext
     {
         for (int i = 0; i < tries; i++)
         {
-            if (stillCurrent?.Invoke() == false || !EditorReader.IsConfiguratorForeground(out uint fg) ||
+            if (stillCurrent?.Invoke() == false || !EditorReader.IsEditorForeground(out uint fg) ||
                 fg != (uint)document.ProcessId) return false;
             bool mods = Native.IsDown(Native.VK_SHIFT) || Native.IsDown(Native.VK_CONTROL) || Native.IsDown(Native.VK_MENU)
                         || Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
@@ -1911,32 +2180,120 @@ internal sealed partial class Assistant : ApplicationContext
         return false;
     }
 
+    /// <summary>Worker: holds the user's keys while it edits the text.</summary>
     private void BeginExpansion(int seq)
     {
-        _expansionSeq = seq;
-        _expanding = true;
+        _workerExpansion = seq;
+        lock (_typeAhead)
+        {
+            if (!Fresh(seq)) return; // the UI thread has already started a newer hold
+            _expansionSeq = seq;
+            _typeAhead.Clear();
+            _replayHeld = 0;
+            _holdPlain = false;
+            _expanding = true;
+        }
+    }
+
+    /// <summary>UI thread: keys typed right after Tab wait for the insertion, otherwise they would cancel it.</summary>
+    private void HoldForAccept(int seq, bool plain)
+    {
+        lock (_typeAhead)
+        {
+            // A replayed Tab starts the next insertion: the keys pressed during that replay are still waiting.
+            if (!(_expanding && _replaySeq == _expansionSeq && !_replayStopped)) _typeAhead.Clear();
+            _replayHeld = 0;
+            _expansionSeq = seq;
+            _holdPlain = plain; // Esc or Ctrl+key still cancels a long template
+            _awaitWorker = true;
+            _heldSince = Environment.TickCount64;
+            _expanding = true;
+        }
+    }
+
+    /// <summary>UI timer: the worker is busy (a huge module, 1C not responding). Give the keys back instead of freezing the input.</summary>
+    private void ReleaseStuckAccept()
+    {
+        if (!_expanding || !_awaitWorker || Environment.TickCount64 - _heldSince < 700) return;
+        // A letter replayed under a held Ctrl would become a shortcut: wait for the next tick.
+        if (Native.IsDown(Native.VK_SHIFT) || Native.IsDown(Native.VK_CONTROL) || Native.IsDown(Native.VK_MENU) ||
+            Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN)) return;
+        lock (_lock)
+        {
+            if (_pendingAccept == null) return; // already being inserted
+            _pendingAccept = null;
+        }
+        List<(Keys vk, bool shift, bool ctrl)> keys;
+        int seq;
+        lock (_typeAhead) { _expanding = _awaitWorker = false; seq = _expansionSeq; keys = new(_typeAhead); _typeAhead.Clear(); }
+        // A click elsewhere changes the seq: never type at another place.
+        bool replay = Fresh(seq) && EditorReader.IsEditorForeground(out _);
+        Log.Write($"вставка отменена: редактор 1С не отвечает{(replay || keys.Count == 0 ? "" : $", пропущено нажатий: {keys.Count}")}");
+        if (replay && keys.Count > 0) TextInserter.ReplayKeys(keys);
     }
 
     internal static bool MayReplay(DocumentId expected, DocumentId actual, int started, int current, bool collapsed) =>
         expected.Matches(actual) && started == current && collapsed;
 
-    /// <summary>Ends template mode and replays the keys the user typed meanwhile, in order.</summary>
+    /// <summary>Letters reach the module through an open 1C list; Tab or Enter would choose its item.</summary>
+    private bool HeldLettersForNativeList(DocumentId document)
+    {
+        if (!NativeCompletion.IsPopup(out _, out _, out uint owner) || owner != (uint)document.ProcessId) return false;
+        lock (_typeAhead) return _typeAhead.TrueForAll(k => !k.ctrl && IsCharKey(k.vk));
+    }
+
+    /// <summary>
+    /// Ends the hold and replays the keys the user typed meanwhile, in order. All slow checks run while the keys are
+    /// still held: a key slipping through before the replay would change the order and cancel the rest.
+    /// </summary>
     private void FinishExpansion(DocumentId document, Func<EditorSnapshot, bool>? replayAt = null)
     {
-        List<(Keys vk, bool shift)> keys;
-        lock (_typeAhead) { _expanding = false; keys = new List<(Keys, bool)>(_typeAhead); _typeAhead.Clear(); }
-        if (keys.Count == 0 || !ReadyToType(document)) return;
-        // A failed paste may leave an entire method selected. Never replay typing over it.
-        var current = EditorReader.Read();
-        if (current == null || !MayReplay(document, current.Document, _expansionSeq,
-                Volatile.Read(ref _seq), current.Collapsed)) return;
-        if (replayAt != null && !replayAt(current))
+        int seq = _workerExpansion;
+        bool moved = false, first = true;
+        // The hold ends only when nothing is left to replay: a key pressed during the replay must not overtake the held ones.
+        while (true)
         {
-            Log.Write($"Автовставка: позиция курсора не подтверждена, пропущено нажатий: {keys.Count}");
-            PostUi(() => _tray.ShowBalloonTip(3500, "OneCAssist", "Проверьте строку после автовставки. Позиция курсора изменилась, повтор ввода отменён.", ToolTipIcon.Warning));
-            return;
+            bool replay = false;
+            List<(Keys vk, bool shift, bool ctrl)> keys = new();
+            try
+            {
+                lock (_typeAhead)
+                {
+                    if (_expansionSeq != seq) return; // a newer hold belongs to another insertion
+                    if (_typeAhead.Count == 0) { _expanding = false; return; }
+                }
+                if (!first) replay = !_replayStopped && (HeldLettersForNativeList(document) || ReadyToType(document)); // the caret has been checked, only the queue goes on
+                // A failed paste may leave an entire method selected. Never replay typing over it.
+                else if (ReadyToType(document) && EditorReader.ReadActive() is { } current &&
+                    MayReplay(document, current.Document, seq, Volatile.Read(ref _seq), current.Collapsed))
+                {
+                    moved = replayAt != null && !replayAt(current);
+                    replay = !moved && Fresh(seq) && ReadyToType(document, 1);
+                }
+                else if (replayAt == null && _holdPlain) replay = HeldLettersForNativeList(document);
+            }
+            finally
+            {
+                lock (_typeAhead)
+                    if (_expansionSeq == seq)
+                    {
+                        if (!replay) _expanding = false;
+                        else if (first) { _replayStopped = false; _replaySeq = seq; }
+                        keys = new(_typeAhead);
+                        _typeAhead.Clear();
+                    }
+            }
+            if (keys.Count == 0) return;
+            if (!replay || first && !Fresh(seq))
+            {
+                lock (_typeAhead) if (_expansionSeq == seq) { _expanding = false; _typeAhead.Clear(); }
+                Log.Write($"{(moved ? "Автовставка: позиция курсора не подтверждена" : "Ввод во время вставки отменён")}, пропущено нажатий: {keys.Count}");
+                if (moved) PostUi(() => _tray.ShowBalloonTip(3500, "OneCAssist", "Проверьте строку после автовставки. Позиция курсора изменилась, повтор ввода отменён.", ToolTipIcon.Warning));
+                return;
+            }
+            TextInserter.ReplayKeys(keys);
+            first = false;
         }
-        if (Fresh(_expansionSeq) && ReadyToType(document, 1)) TextInserter.ReplayKeys(keys);
     }
 
     protected override void ExitThreadCore()
@@ -1946,8 +2303,10 @@ internal sealed partial class Assistant : ApplicationContext
         _stateTimer.Stop();
         _hook.Dispose();
         _mouse?.Dispose();
+        _foreground?.Dispose();
         _engine.Usage.Save();
         _tray.Visible = false;
+        RestoreQueryCopy();
         _tray.Dispose();
         _popup.Dispose();
         _doc.Dispose();
@@ -1958,6 +2317,7 @@ internal sealed partial class Assistant : ApplicationContext
         _menu?.Dispose();
         _fonts?.Dispose();
         foreach (var i in _icons.Values) i.Dispose();
+        ClipboardSwap.WaitRestored(); // the user's data, if another program has been holding the clipboard
         base.ExitThreadCore();
     }
 }

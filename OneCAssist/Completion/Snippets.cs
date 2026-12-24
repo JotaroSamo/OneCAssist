@@ -45,8 +45,7 @@ internal static class Snippets
             "Запрос = Новый Запрос;\nЗапрос.Текст =\n\t\"ВЫБРАТЬ\n\t|\t$0\n\t|ИЗ\n\t|\t\";\nВыборка = Запрос.Выполнить().Выбрать();\nПока Выборка.Следующий() Цикл\n\t\nКонецЦикла;"),
     };
 
-    public static string UserFile => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneCAssist", "snippets.txt");
+    public static string UserFile => AppPaths.Data("snippets.txt");
 
     public const string UserFileSample =
         "# Свои шаблоны OneCAssist. Строка «== Имя | Описание» начинает шаблон, следующие строки — его текст.\n" +
@@ -123,6 +122,15 @@ internal static class Snippets
 
     /// <summary>Text with the caret marker removed and indentation tabs shown, for the doc panel.</summary>
     public static string Preview(Snippet s) => s.Body.Replace("$0", "▌").Replace("\t", "    ");
+
+    /// <summary>The template as one text for a paste: later lines get the indent of the first. stop: the caret in it.</summary>
+    public static (string text, int stop) Text(string body, string lineBefore)
+    {
+        string indent = new(lineBefore.TakeWhile(ch => ch is ' ' or '\t').ToArray());
+        string text = body.TrimStart('\t').Replace("\n", "\n" + indent);
+        int stop = text.IndexOf("$0", System.StringComparison.Ordinal);
+        return stop < 0 ? (text, text.Length) : (text.Remove(stop, 2), stop);
+    }
 
     /// <summary>Lines of the body: (relative indent level, content, caret column in content or -1).</summary>
     public static List<(int indent, string text, int caret)> Lines(string body) =>
