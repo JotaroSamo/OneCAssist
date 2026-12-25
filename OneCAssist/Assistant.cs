@@ -547,7 +547,14 @@ internal sealed partial class Assistant : ApplicationContext
         if (IsModifier(vk)) return false;
         if (ctrl || alt || win) { if (query) EditorReader.ForgetQuery(); HideAll(); return false; }
         if (vk == Keys.Back) { Request(open: false); return false; } // update list / parameter info, don't open
-        if (IsCharKey(vk)) { Request(open: true); if (!query) ObserveTyping(vk, shift); return false; }
+        if (IsCharKey(vk))
+        {
+            // The list of the word is over. Left open, it would vanish and come back when 1C opens its own list a moment later.
+            if (_popup.Visible && Native.KeyChar((uint)vk, shift) == '.') HidePopup(cancelRefresh: false);
+            Request(open: true);
+            if (!query) ObserveTyping(vk, shift);
+            return false;
+        }
         if (vk is Keys.Left or Keys.Right or Keys.Home or Keys.End)
         {
             HidePopup();

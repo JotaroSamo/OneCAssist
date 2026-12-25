@@ -20,6 +20,9 @@ internal static class QueryChecks
     private static readonly Regex FieldRx = new(
         @"(?<![\p{L}\p{Nd}_.&])(?<a>[\p{L}_][\p{L}\p{Nd}_]*)\.(?<f>[\p{L}_][\p{L}\p{Nd}_]*)", RO);
     private static readonly Regex AsRx = new(@"(?<![\p{L}\p{Nd}_])(?:КАК|AS)\s+(?<n>[\p{L}_][\p{L}\p{Nd}_]*)", RO);
+    /// <summary>"Источник КАК Имя" or "(подзапрос) КАК Имя".</summary>
+    private static readonly Regex NamedSourceRx = new(
+        @"(?<src>\)|(?<=(?<![\p{L}\p{Nd}_])(?:ИЗ|FROM|СОЕДИНЕНИЕ|JOIN)\s+|,\s*)[\p{L}_][\p{L}\p{Nd}_.]*)\s+(?:КАК|AS)\s+(?<a>[\p{L}_][\p{L}\p{Nd}_]*)", RO);
     private static readonly Regex SplitRx = new(@";|(?<![\p{L}\p{Nd}_])(?:ОБЪЕДИНИТЬ|UNION)(?![\p{L}\p{Nd}_])", RO);
 
     /// <summary>Standard fields: present in every table of their kind, not always listed by the metadata.</summary>
@@ -154,6 +157,23 @@ internal static class QueryChecks
         }
     }
 
+    private static readonly Regex ClauseRx = new(@"[()]|(?<![\p{L}\p{Nd}_.&])(?:(?<from>ИЗ|FROM)|ВЫБРАТЬ|SELECT|ГДЕ|WHERE|СГРУППИРОВАТЬ|GROUP|ИМЕЮЩИЕ|HAVING|УПОРЯДОЧИТЬ|ORDER|ИТОГИ|TOTALS)(?![\p{L}\p{Nd}_])", RO);
+
+    /// <summary>The position (for a closing bracket: the bracket pair) stands in the ИЗ part of its own query level.</summary>
+    private static bool InSources(string part, int at)
+    {
+        var levels = new Stack<bool>();
+        bool from = false;
+        foreach (Match m in ClauseRx.Matches(part))
+        {
+            if (m.Index > at) break;
+            if (m.Value == "(") { levels.Push(from); from = false; }
+            else if (m.Value == ")") from = levels.TryPop(out bool outer) && outer;
+            else from = m.Groups["from"].Success;
+        }
+        return from;
+    }
+
     private static void CheckPart(string text, int from, int to, Literal lit, MetadataIndex md, List<Problem> res, bool console = false)
     {
         if (to <= from) return;
@@ -174,11 +194,22 @@ internal static class QueryChecks
             res.Add(new Problem(line, col, Severity.Warning, $"«{canon}.{obj}» нет в выгрузке конфигурации"));
         }
 
+        if (part.Count(c => c == '(') != part.Count(c => c == ')')) return; // cut inside a nested ОБЪЕДИНИТЬ: names of different levels are mixed
         var aliases = QueryCompletion.Aliases(part, console);
+        // nested queries may reuse a name for another source: which one is meant is not known here
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match s in NamedSourceRx.Matches(part))
+        {
+            if (!InSources(part, s.Index)) continue; // "СУММА(Т.Цена) КАК Цена" names a field
+            string name = s.Groups["a"].Value, source = s.Groups["src"].Value;
+            if (source == ")" || sources.TryGetValue(name, out var other) && !other.Equals(source, StringComparison.OrdinalIgnoreCase)) ambiguous.Add(name);
+            sources[name] = source;
+        }
         foreach (Match f in FieldRx.Matches(part))
         {
             string a = f.Groups["a"].Value, field = f.Groups["f"].Value;
-            if (!aliases.TryGetValue(a, out var path)) continue;
+            if (!aliases.TryGetValue(a, out var path) || ambiguous.Contains(a)) continue;
             var segs = path.Split('.');
             if (segs.Length != 2 || StandardFields.Contains(field) || md.CommonAttributeNames.Contains(field)) continue;
             var fields = md.QueryFields(path);
@@ -210,6 +241,7 @@ internal static class QueryChecks
             {
                 string t = raw.TrimStart(' ', '\t');
                 if (t.StartsWith("//")) continue; // comment line inside a multi-line string
+                if (t.Length == 0 && ModuleModel.StringGoesOn(m.Lines, li)) continue;
                 if (!t.StartsWith('|')) { res.Add(cur); cur = null; } // unterminated string: stop here
                 else { i = raw.Length - t.Length + 1; cur.Add('\n', li, i); }
             }

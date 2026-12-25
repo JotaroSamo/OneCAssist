@@ -165,6 +165,7 @@ internal sealed partial class ModuleModel
                 // so the rest of the module is not swallowed.
                 string tr = line.TrimStart(' ', '\t');
                 if (tr.StartsWith("//")) { code[li] = ""; codeS[li] = ""; continue; }
+                if (tr.Length == 0 && StringGoesOn(lines, li)) { code[li] = codeS[li] = line; lit.Append('\n'); continue; }
                 if (!tr.StartsWith('|')) { inStr = false; literals.Add((lit.ToString(), litLine)); }
             }
             var a = line.ToCharArray();
@@ -199,6 +200,17 @@ internal sealed partial class ModuleModel
             codeS[li] = new string(b, 0, cut);
         }
         return (code, codeS);
+    }
+
+    /// <summary>Inside a string 1C skips empty lines and comments: is the next real line a continuation ('|')?</summary>
+    internal static bool StringGoesOn(IReadOnlyList<string> lines, int from)
+    {
+        for (int li = from; li < lines.Count && li < from + 20; li++)
+        {
+            string t = lines[li].TrimStart(' ', '\t');
+            if (t.Length > 0 && !t.StartsWith("//", StringComparison.Ordinal)) return t[0] == '|';
+        }
+        return false;
     }
 
     private void ParseMethods()
@@ -519,10 +531,13 @@ internal sealed partial class ModuleModel
                 if (Regex.IsMatch(lines[j], @"^\s*(Возвращаемое значение|Пример)", RO)) break;
                 sb.Append(' ').Append(lines[j].Trim());
             }
-            return sb.ToString();
+            return TidyDoc(sb.ToString());
         }
         return null;
     }
+
+    /// <summary>"Строка      - имя": columns aligned with spaces in a comment look torn in a proportional font.</summary>
+    internal static string TidyDoc(string s) => Regex.Replace(Regex.Replace(s, @"[ \t]{2,}", " "), @"^(?<t>[\p{L}_][\p{L}\p{Nd}_.,\s]{0,80}?) - ", "${t} — ");
 
     // ------------------------------------------------------------------ caret & scope
 

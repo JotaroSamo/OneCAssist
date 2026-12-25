@@ -28,10 +28,12 @@ internal static partial class SelfTest
         Check(issues.Any(p => p.Message.StartsWith("Поиск в базе")), "производительность: поиск по коду в цикле");
         Check(!Diagnostics.Check(new ModuleModel(test.Replace("Исключение", "Исключение\n// осознанно")))
             .Any(p => p.Message.StartsWith("Пустая обработка")), "стандарты: комментарий в исключении");
-        const string block = "А = 10;\nБ = 20;\nВ = 30;\n";
+        const string block = "А = 10;\nБ = 20;\nВ = 30;\nГ = 40;\nД = 50;\n";
         Check(Diagnostics.Check(new ModuleModel(block + block)).Count(p => p.Message.StartsWith("Повтор кода")) == 1 &&
               !Diagnostics.Check(new ModuleModel(block + block.Replace("20", "22"))).Any(p => p.Message.StartsWith("Повтор кода")),
-              "дубликаты: три одинаковые строки, литералы существенны");
+              "дубликаты: пять одинаковых строк, литералы существенны");
+        const string three = "А = 10;\nБ = 20;\nВ = 30;\n";
+        Check(!Diagnostics.Check(new ModuleModel(three + "Ф();\n" + three)).Any(p => p.Message.StartsWith("Повтор кода")), "дубликаты: три строки — ещё не повод выделять метод");
         var model = new ModuleModel("Если А&&Б || В Тогда\nТ = \"&&\";; // ||\nКонецЕсли;");
         var plan = QualityChecks.Plan(model, Diagnostics.Check(model));
         Check(plan != null && plan.MoveColumn(0, 6) == 6 && plan.MoveColumn(0, 7) == 9 &&

@@ -81,7 +81,7 @@ internal abstract class NoActivateForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        Render(e.Graphics, ClientSize);
+        using (SmoothText.Batch(e.Graphics)) Render(e.Graphics, ClientSize);
         if (!IsWin11) using (var pen = new Pen(Theme.Border)) e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
     }
 
@@ -91,12 +91,12 @@ internal abstract class NoActivateForm : Form
     /// <summary>Renders into a bitmap with a border, for --preview.</summary>
     public Bitmap Snapshot()
     {
-        var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height), System.Drawing.Imaging.PixelFormat.Format24bppRgb); // GDI text needs opaque
-        using var g = Graphics.FromImage(bmp);
+        using var canvas = new Canvas(Size);
+        var g = canvas.Graphics;
         g.Clear(BackgroundColor);
-        Render(g, Size);
+        using (SmoothText.Batch(g)) Render(g, Size);
         using var pen = new Pen(Theme.Border);
         g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
-        return bmp;
+        return canvas.ToBitmap();
     }
 }

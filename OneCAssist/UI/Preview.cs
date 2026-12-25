@@ -74,16 +74,16 @@ internal static class Preview
         hint.SetForPreview(kind, message, fix);
         const int margin = 24, row = 22;
         using var codeFont = new Font("Courier New", 10f);
-        int codeWidth = code.Max(l => TextRenderer.MeasureText(l, codeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width);
+        int codeWidth = code.Max(l => SmoothText.MeasureText(l, codeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width);
         int top = margin + at * row;
-        using var bmp = new Bitmap(Math.Max(hint.Width, codeWidth) + 2 * margin, top + hint.Height + (code.Length - at) * row + margin, PixelFormat.Format24bppRgb);
-        using var g = Graphics.FromImage(bmp);
+        using var canvas = new Canvas(new Size(Math.Max(hint.Width, codeWidth) + 2 * margin, top + hint.Height + (code.Length - at) * row + margin));
+        var g = canvas.Graphics;
         g.Clear(PopupForm.Blend(theme.Back, Color.Black, 0.8));
         using (var b = hint.Snapshot()) g.DrawImage(b, margin, top);
         for (int i = 0; i < code.Length; i++)
-            TextRenderer.DrawText(g, code[i], codeFont, new Point(margin, i < at ? margin + i * row : top + hint.Height + 6 + (i - at) * row), Color.Gainsboro, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            SmoothText.DrawText(g, code[i], codeFont, new Point(margin, i < at ? margin + i * row : top + hint.Height + 6 + (i - at) * row), Color.Gainsboro, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
         string file = Path.Combine(dir, name + ".png");
-        bmp.Save(file, ImageFormat.Png);
+        using (var bmp = canvas.ToBitmap()) bmp.Save(file, ImageFormat.Png);
         Console.WriteLine($"{name}: {file}");
     }
 
@@ -102,20 +102,20 @@ internal static class Preview
 
         using (var ghost = new GhostForm())
         using (var codeFont = new Font("Courier New", 10f))
-        using (var bmp = new Bitmap(760, 96, PixelFormat.Format24bppRgb))
-        using (var g = Graphics.FromImage(bmp))
+        using (var canvas = new Canvas(new Size(760, 96)))
         {
+            var g = canvas.Graphics;
             ghost.ApplyStyle(theme, fonts);
             ghost.Set("Пока Выборка.Следующий() Цикл …", 0.86);
             var size = ghost.Measure(20);
             g.Clear(PopupForm.Blend(theme.Back, Color.Black, 0.8));
-            TextRenderer.DrawText(g, "    Выборка = Запрос.Выполнить().Выбрать();", codeFont, new Point(16, 20), Color.Gainsboro, TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, "    |", codeFont, new Point(16, 44), Color.Gainsboro, TextFormatFlags.NoPadding);
-            using var shot = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb);
-            using (var sg = Graphics.FromImage(shot)) ghost.Render(sg, size);
-            g.DrawImage(shot, 64, 42);
+            SmoothText.DrawText(g, "    Выборка = Запрос.Выполнить().Выбрать();", codeFont, new Point(16, 20), Color.Gainsboro, TextFormatFlags.NoPadding);
+            SmoothText.DrawText(g, "    |", codeFont, new Point(16, 44), Color.Gainsboro, TextFormatFlags.NoPadding);
+            using var part = new Canvas(size);
+            ghost.Render(part.Graphics, size);
+            using (var shot = part.ToBitmap()) g.DrawImage(shot, 64, 42);
             string file = Path.Combine(dir, "scene-predict.png");
-            bmp.Save(file, ImageFormat.Png);
+            using (var bmp = canvas.ToBitmap()) bmp.Save(file, ImageFormat.Png);
             Console.WriteLine($"scene-predict: {file}");
         }
 
@@ -140,14 +140,14 @@ internal static class Preview
         popup.SetItems(nav.Select(n => new Suggestion(new Candidate(n.Text, n.Kind) { Detail = n.Detail }, 0, null)).ToList(), selected);
         const int margin = 24;
         using var codeFont = new Font("Courier New", 10f);
-        using var bmp = new Bitmap(popup.Width + 2 * margin, popup.Height + 2 * margin + 24, PixelFormat.Format24bppRgb);
-        using var g = Graphics.FromImage(bmp);
+        using var canvas = new Canvas(new Size(popup.Width + 2 * margin, popup.Height + 2 * margin + 24));
+        var g = canvas.Graphics;
         var editorBack = PopupForm.Luma(theme.Back) < 0.5 ? PopupForm.Blend(theme.Back, Color.Black, 0.8) : Color.White;
         g.Clear(editorBack);
-        TextRenderer.DrawText(g, codeLine, codeFont, new Point(margin, margin), PopupForm.Luma(editorBack) < 0.5 ? Color.Gainsboro : Color.Black,
+        SmoothText.DrawText(g, codeLine, codeFont, new Point(margin, margin), PopupForm.Luma(editorBack) < 0.5 ? Color.Gainsboro : Color.Black,
             TextFormatFlags.NoPadding | TextFormatFlags.ExpandTabs);
         using (var b = popup.Snapshot()) g.DrawImage(b, margin, margin + 24);
-        bmp.Save(file, ImageFormat.Png);
+        using (var bmp = canvas.ToBitmap()) bmp.Save(file, ImageFormat.Png);
         Console.WriteLine($"{Path.GetFileNameWithoutExtension(file)}: {file}");
     }
 
@@ -163,8 +163,8 @@ internal static class Preview
             panel.ApplyStyle(Theme.All[n], fonts);
             panel.SetData(data, data.Methods[1].Line + 1);
             const int height = 560, gap = 24;
-            using var bmp = new Bitmap(2 * 352 + 45 + 4 * gap, height + 2 * gap, PixelFormat.Format24bppRgb);
-            using var g = Graphics.FromImage(bmp);
+            using var canvas = new Canvas(new Size(2 * 352 + 45 + 4 * gap, height + 2 * gap));
+            var g = canvas.Graphics;
             g.Clear(PopupForm.Luma(Theme.All[n].Back) < 0.5 ? PopupForm.Blend(Theme.All[n].Back, Color.Black, 0.6) : Color.FromArgb(225, 228, 234));
             int x = gap;
             foreach (var (collapsed, problems) in new[] { (false, false), (false, true), (true, false) })
@@ -176,7 +176,7 @@ internal static class Preview
                 x += b.Width + gap;
             }
             string file = Path.Combine(dir, $"panel-{n + 1}.png");
-            bmp.Save(file, ImageFormat.Png);
+            using (var bmp = canvas.ToBitmap()) bmp.Save(file, ImageFormat.Png);
             Console.WriteLine($"panel {Theme.All[n].Name}: {file}");
         }
     }
@@ -225,13 +225,13 @@ internal static class Preview
             using var a = Snap(m.Strip);
             using var b = Snap(compl.DropDown);
             int y = compl.Bounds.Top;
-            using var bmp = new Bitmap(a.Width + b.Width + 48, Math.Max(a.Height, y + b.Height) + 48, PixelFormat.Format24bppRgb);
-            using var g = Graphics.FromImage(bmp);
+            using var canvas = new Canvas(new Size(a.Width + b.Width + 48, Math.Max(a.Height, y + b.Height) + 48));
+            var g = canvas.Graphics;
             g.Clear(PopupForm.Luma(theme.Back) < 0.5 ? Color.FromArgb(32, 32, 36) : Color.FromArgb(225, 228, 234));
             g.DrawImage(a, 24, 24);
             g.DrawImage(b, 24 + a.Width - 4, 24 + y);
             string file = Path.Combine(dir, $"tray-menu-{(PopupForm.Luma(theme.Back) < 0.5 ? "dark" : "light")}.png");
-            bmp.Save(file, ImageFormat.Png);
+            using (var bmp = canvas.ToBitmap()) bmp.Save(file, ImageFormat.Png);
             Console.WriteLine($"tray: {file}");
         }
     }
@@ -309,22 +309,22 @@ internal static class Preview
         const int margin = 24, lineH = 20;
         int sigH = si != null ? sig.Height + 8 : 0;
         using var codeFont = new Font("Courier New", 10f);
-        int codeW = TextRenderer.MeasureText(codeLine.Replace("\t", "    "), codeFont).Width;
+        int codeW = SmoothText.MeasureText(codeLine.Replace("\t", "    "), codeFont).Width;
         int w = Math.Max(margin + popup.Width + 6 + doc.Width + margin, Math.Max(codeW, sig.Width) + 2 * margin + 60);
         int h = margin + sigH + lineH + 4 + Math.Max(popup.Height, doc.Height) + margin;
-        using var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
-        using var g = Graphics.FromImage(bmp);
+        using var canvas = new Canvas(new Size(w, h));
+        var g = canvas.Graphics;
         var editorBack = PopupForm.Luma(theme.Back) < 0.5 ? PopupForm.Blend(theme.Back, Color.Black, 0.8) : Color.White;
         g.Clear(editorBack);
 
         int lineY = margin + sigH;
         var codeColor = PopupForm.Luma(editorBack) < 0.5 ? Color.Gainsboro : Color.Black;
-        TextRenderer.DrawText(g, codeLine, codeFont, new Point(margin, lineY), codeColor, TextFormatFlags.NoPadding | TextFormatFlags.ExpandTabs);
-        int listX = margin + Math.Max(0, TextRenderer.MeasureText(codeLine.Replace("\t", "        ").TrimEnd('.'), codeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width - 40);
+        SmoothText.DrawText(g, codeLine, codeFont, new Point(margin, lineY), codeColor, TextFormatFlags.NoPadding | TextFormatFlags.ExpandTabs);
+        int listX = margin + Math.Max(0, SmoothText.MeasureText(codeLine.Replace("\t", "        ").TrimEnd('.'), codeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width - 40);
         listX = Math.Min(listX, Math.Max(margin, w - popup.Width - doc.Width - 6 - margin));
         if (si != null) using (var b = sig.Snapshot()) g.DrawImage(b, margin + 60, margin);
         using (var b = popup.Snapshot()) g.DrawImage(b, listX, lineY + lineH + 4);
         using (var b = doc.Snapshot()) g.DrawImage(b, listX + popup.Width + 6, lineY + lineH + 4);
-        bmp.Save(file, ImageFormat.Png);
+        using (var bmp = canvas.ToBitmap()) bmp.Save(file, ImageFormat.Png);
     }
 }

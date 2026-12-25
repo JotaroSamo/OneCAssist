@@ -32,7 +32,7 @@ internal sealed class TypeDef
 ///   types:    @Тип|ТипЭлемента|Конструктор ('-' = нельзя создать)|Описание
 ///             .Член|Параметры ('-' = свойство)|Тип результата|Описание
 /// </summary>
-internal static class BslLibrary
+internal static partial class BslLibrary
 {
     public static readonly Dictionary<string, BuiltinDoc> Keywords = new(StringComparer.OrdinalIgnoreCase);
     public static readonly Dictionary<string, BuiltinDoc> Annotations = new(StringComparer.OrdinalIgnoreCase);
@@ -2123,7 +2123,7 @@ Base64Значение|Строка|ДвоичныеДанные|Двоичны�
         ParseSimple(AnnotationData, Annotations);
         ParseSimple(PreprocessorData, Preprocessor);
 
-        foreach (var line in Lines(GlobalData))
+        foreach (var line in Lines(GlobalPlatformData + GlobalData)) // the hand-written entry wins
         {
             var p = line.Split('|');
             Globals[p[0]] = new BuiltinDoc
@@ -2133,7 +2133,7 @@ Base64Значение|Строка|ДвоичныеДанные|Двоичны�
         }
 
         TypeDef? cur = null;
-        foreach (var line in Lines(TypeData))
+        foreach (var line in Lines(TypePlatformData + TypeData))
         {
             var p = line.Split('|');
             if (line[0] == '@')

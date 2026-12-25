@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 
 namespace OneCAssist;
@@ -65,6 +66,17 @@ internal static partial class E2ETest
             "\tТаблица = Новый ТаблицаЗначений;\n\t\tА=1;");
         yield return new("предсказание: Esc, затем Tab — отступ", InMethod("\tТаблица = Новый ТаблицаЗначений;|"), "{ENTER}{900}{ESC}{300}{TAB}А=1;", null, Array.Empty<string>(),
             "\tТаблица = Новый ТаблицаЗначений;\n\t\tА=1;");
+        foreach (int methods in new[] { 150, 700 }) // 750 and 3500 lines, the caret in the middle
+        {
+            string part = string.Concat(Enumerable.Range(1, methods / 2).Select(i => $"Процедура Метод{i}(Параметр)\n\tЗначение = Параметр;\n\tСообщить(Значение);\nКонецПроцедуры\n\n"));
+            string Long(string body) => part + InMethod(body) + "\n" + part.Replace("Метод", "Другой");
+            string size = methods * 5 + " строк";
+            yield return new($"длинный модуль, точка, {size}", Long("\tТаблица = Новый ТаблицаЗначений;\n\t|"), "Таблица.", true, new[] { "Колонки" }, Settle: 1500);
+            yield return new($"длинный модуль, вставка, {size}", Long("\tТаблица = Новый ТаблицаЗначений;\n\t|"), "Таблица.Колон{600}{TAB}", null, Array.Empty<string>(), "\tТаблица.Колонки\nКонецПроцедуры", Settle: 1500);
+            yield return new($"длинный модуль, шаблон, {size}", Long("\t|"), "Если{600}{TAB}{1200}1=1", null, Array.Empty<string>(), "Процедура Проверка()\n\tЕсли 1=1 Тогда\n", Settle: 1500);
+            yield return new($"длинный модуль, предсказание, {size}", Long("\tТаблица = Новый ТаблицаЗначений;|"), "{ENTER}{1800}{TAB}{1200}Код", null, Array.Empty<string>(),
+                "\tТаблица.Колонки.Добавить(\"Код\");\nКонецПроцедуры", Settle: 1500);
+        }
         yield return new("правый край строки с хвостом", InMethod("\tТаблица = Новый ТаблицаЗначений;\n\tА = Таблица|;"), ".", true, new[] { "Количество" }, "Таблица.;");
     }
 }

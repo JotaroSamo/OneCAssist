@@ -82,7 +82,7 @@ internal sealed class HintForm : NoActivateForm
         Size = new Size(Math.Min(w, MaxWidth), h);
     }
 
-    private static int Measure(string s, Font f) => TextRenderer.MeasureText(s, f, new Size(9999, 99), One).Width;
+    private static int Measure(string s, Font f) => SmoothText.MeasureText(s, f, new Size(9999, 99), One).Width;
 
     public override void Render(Graphics g, Size size)
     {
@@ -94,15 +94,15 @@ internal sealed class HintForm : NoActivateForm
         var icon = new Rectangle(Pad, cy - IconSize / 2, IconSize, IconSize);
         using (var b = new SolidBrush(color)) g.FillEllipse(b, icon);
         g.SmoothingMode = SmoothingMode.None;
-        TextRenderer.DrawText(g, Theme.IconLetter(_kind), Fonts.UiBold, icon, Color.White,
+        SmoothText.DrawText(g, Theme.IconLetter(_kind), Fonts.UiBold, icon, Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
         int x = icon.Right + S(7);
         // the message has priority; the action ("Alt+Enter — …") is cut first
         int textW = Math.Min(Measure(_text, Fonts.Ui), size.Width - x - Pad);
         var tr = new Rectangle(x, 0, Math.Max(0, textW), size.Height);
-        TextRenderer.DrawText(g, _text, Fonts.Ui, tr, Theme.DocText, One | TextFormatFlags.VerticalCenter);
+        SmoothText.DrawText(g, _text, Fonts.Ui, tr, Theme.DocText, One | TextFormatFlags.VerticalCenter);
         int ax = tr.Right + S(14), aw = size.Width - Pad - ax;
         if (_action.Length > 0 && aw > S(60))
-            TextRenderer.DrawText(g, _action, Fonts.UiSmall, new Rectangle(ax, 0, aw, size.Height), Theme.DocMuted, One | TextFormatFlags.VerticalCenter);
+            SmoothText.DrawText(g, _action, Fonts.UiSmall, new Rectangle(ax, 0, aw, size.Height), Theme.DocMuted, One | TextFormatFlags.VerticalCenter);
     }
 }
