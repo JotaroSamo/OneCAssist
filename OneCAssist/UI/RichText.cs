@@ -41,15 +41,15 @@ internal static class RichText
             foreach (System.Text.RegularExpressions.Match m in Tokens.Matches(run.Text))
             {
                 string tok = m.Value;
-                var sz = TextRenderer.MeasureText(tok, run.Font, new Size(int.MaxValue, int.MaxValue), F);
+                var sz = SmoothText.MeasureText(tok, run.Font, new Size(int.MaxValue, int.MaxValue), F);
                 if (x + sz.Width > bounds.Right && x > bounds.X)
                 {
                     x = bounds.X; y += lineH; lineH = 0;
                     tok = tok.TrimStart();
                     if (tok.Length == 0) continue;
-                    sz = TextRenderer.MeasureText(tok, run.Font, new Size(int.MaxValue, int.MaxValue), F);
+                    sz = SmoothText.MeasureText(tok, run.Font, new Size(int.MaxValue, int.MaxValue), F);
                 }
-                if (g != null) TextRenderer.DrawText(g, tok, run.Font, new Point(x, y), run.Color, F);
+                if (g != null) SmoothText.DrawText(g, tok, run.Font, new Point(x, y), run.Color, F);
                 x += sz.Width;
                 lineH = Math.Max(lineH, sz.Height);
             }
@@ -61,7 +61,7 @@ internal static class RichText
     public static int Paragraph(Graphics? g, string text, Font font, Color color, Rectangle bounds)
     {
         int y = bounds.Y;
-        int empty = TextRenderer.MeasureText("Ay", font, Size.Empty, F).Height;
+        int empty = SmoothText.MeasureText("Ay", font, Size.Empty, F).Height;
         foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
         {
             if (line.Length == 0) { y += empty; continue; }

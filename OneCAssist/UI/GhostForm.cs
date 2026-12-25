@@ -32,8 +32,8 @@ internal sealed class GhostForm : NoActivateForm
     internal Size Measure(int lineHeight)
     {
         if (Fonts == null) return Size.Empty;
-        _codeWidth = TextRenderer.MeasureText(_code, Fonts.Ui, Size.Empty, Flags).Width;
-        int note = TextRenderer.MeasureText(_note, Fonts.UiSmall, Size.Empty, Flags).Width;
+        _codeWidth = SmoothText.MeasureText(_code, Fonts.Ui, Size.Empty, Flags).Width;
+        int note = SmoothText.MeasureText(_note, Fonts.UiSmall, Size.Empty, Flags).Width;
         return new Size(_codeWidth + note + S(26), Math.Max(lineHeight, Fonts.Ui.Height));
     }
 
@@ -60,9 +60,9 @@ internal sealed class GhostForm : NoActivateForm
     {
         g.Clear(Theme.DocBack);
         if (Fonts == null) return;
-        int note = TextRenderer.MeasureText(_note, Fonts.UiSmall, Size.Empty, Flags).Width;
+        int note = SmoothText.MeasureText(_note, Fonts.UiSmall, Size.Empty, Flags).Width;
         int right = size.Width - S(8) - note;
-        TextRenderer.DrawText(g, _code, Fonts.Ui, new Rectangle(S(6), 0, Math.Min(_codeWidth + 2, right - S(12)), size.Height), Theme.DocText, Flags | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, _note, Fonts.UiSmall, new Rectangle(right, 0, note + 2, size.Height), Theme.DocMuted, Flags);
+        SmoothText.DrawText(g, _code, Fonts.Ui, new Rectangle(S(6), 0, Math.Min(_codeWidth + 2, right - S(12)), size.Height), Theme.DocText, Flags | TextFormatFlags.EndEllipsis);
+        SmoothText.DrawText(g, _note, Fonts.UiSmall, new Rectangle(right, 0, note + 2, size.Height), Theme.DocMuted, Flags);
     }
 }

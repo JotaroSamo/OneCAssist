@@ -209,7 +209,7 @@ internal sealed class TrayMenu : IDisposable
             if (e.Item.Tag is Kind.Status) e.TextColor = Accent;
             if (e.Item is ToolStripMenuItem { ShortcutKeyDisplayString: { } keys } && e.Text == keys && !e.Item.Selected) e.TextColor = _t.Muted;
             // drawn here: the base renderer paints disabled items in the system gray, ignoring the theme
-            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, e.TextColor, e.TextFormat);
+            SmoothText.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, e.TextColor, e.TextFormat);
         }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)

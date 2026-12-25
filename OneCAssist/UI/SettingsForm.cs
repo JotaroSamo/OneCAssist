@@ -10,10 +10,9 @@ namespace OneCAssist.UI;
 // Explicitly opened from the tray. All edits are staged until the dialog is accepted.
 internal sealed class SettingsForm : Form
 {
-    private static readonly Color Ink = Color.FromArgb(29, 42, 63), Accent = Color.FromArgb(37, 89, 190),
-        Muted = Color.FromArgb(80, 95, 119), Soft = Color.FromArgb(242, 245, 251);
+    private static readonly Color Ink = SettingsPaint.Ink, Accent = SettingsPaint.Accent, Muted = SettingsPaint.Muted, Soft = SettingsPaint.Soft;
     private readonly List<Action> _save = new();
-    private readonly List<(Button Tab, Panel Page)> _pages = new();
+    private readonly List<(TextButton Tab, Panel Page)> _pages = new();
     private readonly Font _heading = new("Segoe UI", 16, FontStyle.Bold);
     private readonly Font _bold = new("Segoe UI", 10, FontStyle.Bold);
     private readonly Font _body = new("Segoe UI", 10);
@@ -67,20 +66,6 @@ internal sealed class SettingsForm : Form
         SelectPage(keys ? 2 : 0);
         var image = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
         DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
-        // WM_PRINT skips native edit text when the preview host is off-screen.
-        using var graphics = Graphics.FromImage(image);
-        using var brush = new SolidBrush(Ink);
-        var page = _pages[keys ? 2 : 0].Page;
-        foreach (Control box in page.Controls)
-        {
-            if (box is not (ComboBox or NumericUpDown)) continue;
-            var rect = box.Bounds;
-            rect.Offset(page.Location);
-            rect.Inflate(-3, -3);
-            rect.Width -= SystemInformation.VerticalScrollBarWidth;
-            graphics.FillRectangle(SystemBrushes.Window, rect);
-            graphics.DrawString(box.Text, box.Font, brush, rect.Location);
-        }
         return image;
     }
 
@@ -92,23 +77,22 @@ internal sealed class SettingsForm : Form
     }
 
     private Label Caption(Control parent, string text, int x, int y, int width, Font? font = null, Color? color = null) =>
-        Place(parent, new Label { Text = text, Font = font ?? _body, ForeColor = color ?? Ink,
+        Place(parent, new TextLabel { Text = text, Font = font ?? _body, ForeColor = color ?? Ink,
             TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true }, x, y, width, 34);
 
-    private Button ActionButton(Control parent, string text, int x, int y, int width)
+    private TextButton ActionButton(Control parent, string text, int x, int y, int width)
     {
-        var b = Place(parent, new Button { Text = text, Font = _bold, FlatStyle = FlatStyle.Flat,
+        var b = Place(parent, new TextButton { Text = text, Font = _bold,
             BackColor = Color.White, ForeColor = Ink, Cursor = Cursors.Hand }, x, y, width, 38);
-        b.FlatAppearance.BorderSize = 0;
         return b;
     }
 
     private Panel Page(string name, string detail)
     {
         int index = _pages.Count;
-        var tab = ActionButton(_rail, "   " + name, 10, 87 + index * 48, 180);
+        var tab = ActionButton(_rail, name, 10, 87 + index * 48, 180);
         tab.TextAlign = ContentAlignment.MiddleLeft;
-        tab.FlatAppearance.MouseOverBackColor = Color.FromArgb(49, 74, 120);
+        tab.Hover = Color.FromArgb(49, 74, 120);
         tab.Click += (_, _) => SelectPage(index);
         var page = Place(this, new Panel(), 200, 0, 600, 480);
         Caption(page, name, 28, 17, 540, _heading);
@@ -130,7 +114,7 @@ internal sealed class SettingsForm : Form
 
     private CheckBox Toggle(Control p, int y, string title, bool value, Action<bool> save)
     {
-        var check = Place(p, new CheckBox { Text = title, Checked = value, UseVisualStyleBackColor = true },
+        var check = Place(p, new TextCheck { Text = title, Checked = value },
             34, y, 535, 29);
         _save.Add(() => save(check.Checked));
         return check;
@@ -140,18 +124,16 @@ internal sealed class SettingsForm : Form
     {
         var p = Page("Внешний вид", "Изменения сразу видны в примере списка подсказок.");
         Caption(p, "Тема", 29, 91, 250, _bold);
-        var theme = Place(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Тема" }, 33, 128, 242, 28);
+        var theme = Place(p, new TextCombo { AccessibleName = "Тема", RowHeight = 24 }, 33, 128, 242, 28);
         theme.Items.AddRange(Theme.All.Select(t => t.Name).ToArray());
         theme.SelectedItem = Theme.ByName(_s.Theme).Name;
-        NumericUpDown Number(string name, int x, decimal value, int min, int max)
+        Stepper Number(string name, int x, decimal value, int min, int max, decimal step)
         {
             Caption(p, name, x - 4, 91, 138, _bold);
-            return Place(p, new NumericUpDown { Minimum = min, Maximum = max, Value = value, AccessibleName = name }, x, 128, 119, 28);
+            return Place(p, new Stepper(min, max, step, value) { AccessibleName = name, BackColor = Color.White }, x, 128, 119, 30);
         }
-        var size = Number("Шрифт, пт", 300, (decimal)_s.FontSize, 6, 24);
-        size.DecimalPlaces = 1;
-        size.Increment = 0.5m;
-        var rows = Number("Строк в списке", 446, _s.ListRows, 3, 30);
+        var size = Number("Шрифт, пт", 300, (decimal)_s.FontSize, 6, 24, 0.5m);
+        var rows = Number("Строк в списке", 446, _s.ListRows, 3, 30, 1);
         var footer = Toggle(p, 171, "Подсказка клавиш под списком", _s.ShowFooter, v => _s.ShowFooter = v);
         var preview = Place(p, new Panel { BackColor = Soft }, 33, 222, 532, 228);
         theme.SelectedIndexChanged += (_, _) => preview.Invalidate();
@@ -168,8 +150,10 @@ internal sealed class SettingsForm : Form
                 items.Add(new Suggestion(new Candidate(name, CandidateKind.TypeMethod), 0, null));
             popup.SetItems(items, 0);
             float scale = Math.Min(1, Math.Min((preview.Width - 20f) / popup.Width, (preview.Height - 20f) / popup.Height));
-            using var image = new Bitmap(popup.Width, popup.Height);
-            using (var graphics = Graphics.FromImage(image)) popup.Render(graphics, popup.Size);
+            using var canvas = new Canvas(popup.Size);
+            canvas.Graphics.Clear(Theme.ByName(theme.Text).Back);
+            popup.Render(canvas.Graphics, popup.Size);
+            using var image = canvas.ToBitmap();
             int width = (int)(popup.Width * scale), height = (int)(popup.Height * scale);
             e.Graphics.DrawImage(image, (preview.Width - width) / 2, (preview.Height - height) / 2, width, height);
         };
@@ -212,7 +196,7 @@ internal sealed class SettingsForm : Form
     {
         var p = Page("Горячие клавиши", "При выборе занятой буквы команды меняются сочетаниями.");
         string keys = _s.CommandLetters;
-        var boxes = new ComboBox[titles.Length];
+        var boxes = new TextCombo[titles.Length];
         void RefreshKeys()
         {
             for (int i = 0; i < boxes.Length; i++)
@@ -222,8 +206,8 @@ internal sealed class SettingsForm : Form
         {
             int half = (titles.Length + 1) / 2, index = i, x = i < half ? 29 : 305, y = 93 + 195 / half * (i % half);
             Caption(p, titles[i], x, y, 164);
-            var combo = Place(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-                AccessibleName = titles[i], MaxDropDownItems = 12 }, x + 166, y + 5, 102, 27);
+            var combo = Place(p, new TextCombo { RowHeight = 21,
+                AccessibleName = titles[i], MaxDropDownItems = 12 }, x + 162, y + 5, 108, 27);
             boxes[i] = combo;
             combo.Items.Add("Выкл.");
             foreach (char letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ") combo.Items.Add("Ctrl+Alt+" + letter);

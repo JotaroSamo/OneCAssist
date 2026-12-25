@@ -69,7 +69,7 @@ internal static class Diagnostics
         return res;
     }
 
-    public static List<Problem> Check(ModuleModel m, MetadataIndex? md = null, bool unusedLocals = false)
+    public static List<Problem> Check(ModuleModel m, MetadataIndex? md = null, bool unusedLocals = false, bool strict = false)
     {
         var res = new List<Problem>();
         try
@@ -88,7 +88,7 @@ internal static class Diagnostics
             QualityChecks.Check(m, res);
             if (md != null) QueryChecks.Check(m, md, res);
         }
-        catch (Exception ex) { Log.Debug("diagnostics: " + ex.Message); }
+        catch (Exception ex) when (!strict) { Log.Debug("diagnostics: " + ex.Message); }
         res.Sort((a, b) => a.Line != b.Line ? a.Line.CompareTo(b.Line) : a.Col.CompareTo(b.Col));
         return res;
     }
@@ -185,6 +185,7 @@ internal static class Diagnostics
             Known.UnionWith(BslLibrary.Globals.Keys);
             Known.UnionWith(BslLibrary.Types.Keys);
             Known.UnionWith(Directives.FormContext);
+            if (m.IsFormModule && BslLibrary.Types.TryGetValue("ФормаКлиентскогоПриложения", out var formType)) Known.UnionWith(formType.Members.Keys);
             if (md != null)
             {
                 Known.UnionWith(md.Globals(m.Owner).Select(g => g.name));
@@ -255,7 +256,7 @@ internal static class Diagnostics
                         res.Add(new Problem(li, w.Col, Severity.Error,
                             $"{Directives.Title(cs)} метод «{callee.Name}» нельзя вызвать из {Directives.Title(side)}"));
                 }
-                if (Directives.NoContext(side) && !call && (Directives.FormContext.Contains(w.Text) || formAttrs?.Contains(w.Text) == true)
+                if (Directives.NoContext(side) && !call && (Directives.FormContext.Contains(w.Text) || formAttrs?.Contains(w.Text) == true && !(BslLibrary.Globals.TryGetValue(w.Text, out var global) && !global.IsMethod)) // without the form a global property of the same name is meant
                     && m.FindVar(w.Text, mi) == null)
                     res.Add(new Problem(li, w.Col, Severity.Error, $"«{w.Text}»: контекст формы недоступен в {Directives.Title(side)}"));
             }

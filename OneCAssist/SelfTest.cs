@@ -159,6 +159,7 @@ internal static partial class SelfTest
         Extraction19Checks();
         Navigation20Checks();
         Quality18Checks();
+        CorpusChecks();
         Settings18Checks();
         Join18Checks();
         Check(Assistant.StableTag("v1.8.0") == new Version(1, 8, 0) && Assistant.StableTag("v1.8.1-beta") == null &&

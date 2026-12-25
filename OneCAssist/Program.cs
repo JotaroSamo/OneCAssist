@@ -30,6 +30,7 @@ internal static class Program
         if (args.Contains("--selftest")) return SelfTest.Run();
         if (args.Contains("--e2e")) return E2ETest.Run(args.SkipWhile(a => a != "--e2e").Skip(1).ToArray());
         if (args.Contains("--benchmark")) return EngineBenchmark.Run();
+        if (args.Contains("--check")) return FolderCheck.Run(args.SkipWhile(a => a != "--check").Skip(1).ToArray());
         if (args.Contains("--predict-check")) return Completion.IntentQuality.Run(args.SkipWhile(a => a != "--predict-check").Skip(1).FirstOrDefault() ?? ".");
         if (args.Contains("--preview"))
         {

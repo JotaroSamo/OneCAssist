@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8 # the program prints UTF-8, a Russian console reads it as 866
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 $version = ([xml](Get-Content OneCAssist/OneCAssist.csproj -Encoding UTF8 -Raw)).Project.PropertyGroup.Version

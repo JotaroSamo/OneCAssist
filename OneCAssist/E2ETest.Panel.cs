@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -195,6 +196,17 @@ internal static partial class E2ETest
         ClickPanel(70, 147);
         Expect(Until(3000, () => Text().Contains("Сообщить(А);\n") && !Text().Contains(";;")), "панель: исправление кнопкой");
         Expect(Logged("панель: методов 3, проблем 0", start), "панель: исправленная проблема уходит из списка");
+
+        // a target far outside the screen: 1C has to scroll to it
+        long far = Clock.ElapsedMilliseconds;
+        SetText("|" + string.Concat(System.Linq.Enumerable.Range(1, 300).Select(i => $"Процедура Метод{i}()\n\tСообщить({i});\nКонецПроцедуры\n\n")));
+        Press(Keys.Right);
+        Expect(Logged("панель: методов 300", far), "панель: 300 методов");
+        string longText = Text();
+        Press(Keys.P, ctrl: true, alt: true);
+        Thread.Sleep(300);
+        Type("Метод287{200}{ENTER}", 40);
+        Expect(CaretIn("Метод287") && Until(1500, () => EditorReader.Read() is { CaretRect.IsEmpty: false }) && Text() == longText, "панель: переход далеко вниз прокручивает модуль");
 
         ClickPanel(-24, 21);
         Expect(Beside(45), "панель: сворачивается в полоску, окно 1С шире");

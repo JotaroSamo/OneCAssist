@@ -131,11 +131,7 @@ internal static class SemanticDiagnostics
                 }
                 if (c == ']') return;
                 if (c is not (',' or ')')) { value = true; continue; }
-                if (!value && missing == null && count < method.Params.Count && method.Params[count].Default == null)
-                {
-                    missing = (i, col);
-                    missingIndex = count;
-                }
+                // "Ф(, Б)": an argument skipped by a comma is legal even for a parameter without a default, it gets Неопределено
                 if (count > 0 || value || c == ',') count++;
                 value = false;
                 if (c == ',') continue;

@@ -47,7 +47,7 @@ internal sealed class SignatureForm : NoActivateForm
         if (_sig == null || Fonts == null) return 0;
         int w = 0;
         foreach (var r in RichText.Signature(_sig.Sig, Theme, Fonts, _sig.Active))
-            w += TextRenderer.MeasureText(r.Text, r.Font, new Size(9999, 99), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            w += SmoothText.MeasureText(r.Text, r.Font, new Size(9999, 99), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         return w;
     }
 

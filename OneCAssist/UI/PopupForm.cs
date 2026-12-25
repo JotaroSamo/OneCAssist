@@ -39,10 +39,10 @@ internal sealed class PopupForm : NoActivateForm
         base.ApplyStyle(theme, fonts);
         _names.Clear();
         _details.Clear();
-        int codeH = TextRenderer.MeasureText("Ay", fonts.Code, Size.Empty, TextFormatFlags.NoPadding).Height;
+        int codeH = SmoothText.MeasureText("Ay", fonts.Code, Size.Empty, TextFormatFlags.NoPadding).Height;
         _rowH = codeH + S(8);
         _iconSize = codeH + 2;
-        _footerH = ShowFooter ? TextRenderer.MeasureText("Ay", fonts.UiSmall, Size.Empty, TextFormatFlags.NoPadding).Height + S(13) : 0;
+        _footerH = ShowFooter ? SmoothText.MeasureText("Ay", fonts.UiSmall, Size.Empty, TextFormatFlags.NoPadding).Height + S(13) : 0;
     }
 
     public Suggestion? Selected => _items.Count > 0 ? _items[_selected] : null;
@@ -56,7 +56,7 @@ internal sealed class PopupForm : NoActivateForm
     {
         if (text.Length == 0) return 0;
         if (cache.TryGetValue(text, out int width)) return width;
-        width = TextRenderer.MeasureText(text, font, new Size(9999, 99), One).Width;
+        width = SmoothText.MeasureText(text, font, new Size(9999, 99), One).Width;
         if (cache.Count >= 1024) cache.Clear();
         if (text.Length <= 256) cache[text] = width;
         return width;
@@ -186,11 +186,11 @@ internal sealed class PopupForm : NoActivateForm
             using (var path = RoundRect(ir, 4))
             using (var ib = new SolidBrush(ic)) g.FillPath(ib, path);
             var letterColor = Luma(ic) > 0.6 ? Color.FromArgb(30, 30, 30) : Color.White;
-            TextRenderer.DrawText(g, Theme.IconLetter(c.Kind), f.UiBold, ir, letterColor,
+            SmoothText.DrawText(g, Theme.IconLetter(c.Kind), f.UiBold, ir, letterColor,
                 TextFormatFlags.HorizontalCenter | One);
 
             // name with matched characters highlighted
-            int x = r.X + TextX - Pad;
+            float x = r.X + TextX - Pad;
             var textColor = sel ? t.SelText : t.Text;
             var hl = m.Highlight != null ? new HashSet<int>(m.Highlight) : null;
             int pos = 0;
@@ -204,23 +204,23 @@ internal sealed class PopupForm : NoActivateForm
                 while (end < c.Text.Length && (hl?.Contains(end) == true) == h) end++;
                 string run = c.Text[pos..end];
                 var font = h ? f.CodeBold : f.Code;
-                int w = TextRenderer.MeasureText(g, run, font, new Size(9999, r.Height), One).Width;
+                float w = SmoothText.WidthOf(run, font);
                 var ink = h ? (sel ? selectedMatch : t.Match) : textColor;
                 if (x + w > right || (end < c.Text.Length && x + w + S(14) > right))
                 {
                     if (right > x)
-                        TextRenderer.DrawText(g, c.Text[pos..], font, new Rectangle(x, r.Y, right - x, r.Height),
+                        SmoothText.DrawText(g, c.Text[pos..], font, new RectangleF(x, r.Y, right - x, r.Height),
                             ink, One | TextFormatFlags.EndEllipsis);
                     x = right;
                     break;
                 }
-                TextRenderer.DrawText(g, run, font, new Rectangle(x, r.Y, w + 2, r.Height), ink, One);
+                SmoothText.DrawText(g, run, font, new RectangleF(x, r.Y, w + 2, r.Height), ink, One);
                 x += w;
                 pos = end;
             }
 
             if (c.Detail.Length > 0 && x + S(26) < r.Right)
-                TextRenderer.DrawText(g, c.Detail, f.UiSmall, new Rectangle(x + S(16), r.Y, r.Right - x - S(26), r.Height),
+                SmoothText.DrawText(g, c.Detail, f.UiSmall, new RectangleF(x + S(16), r.Y, r.Right - x - S(26), r.Height),
                     sel ? Blend(t.SelText, t.SelBack, 0.84) : muted, One | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
         }
 
@@ -243,8 +243,8 @@ internal sealed class PopupForm : NoActivateForm
         if (_items.Count > 0)
         {
             string pos = $"{_selected + 1} / {_items.Count}";
-            int pw = TextRenderer.MeasureText(pos, f.UiSmall, new Size(999, 99), One).Width;
-            TextRenderer.DrawText(g, pos, f.UiSmall, fr, muted, One | TextFormatFlags.Right);
+            int pw = SmoothText.MeasureText(pos, f.UiSmall, new Size(999, 99), One).Width;
+            SmoothText.DrawText(g, pos, f.UiSmall, fr, muted, One | TextFormatFlags.Right);
             fr.Width -= pw + 12;
         }
         if (FooterText == null)
@@ -259,7 +259,7 @@ internal sealed class PopupForm : NoActivateForm
                 return;
             }
         }
-        TextRenderer.DrawText(g, hints, f.UiSmall, fr, muted, One | TextFormatFlags.EndEllipsis);
+        SmoothText.DrawText(g, hints, f.UiSmall, fr, muted, One | TextFormatFlags.EndEllipsis);
 
         int KeyWidth(string key) => MeasureLabel(_details, key, f.UiSmall) + S(10);
         void DrawKey(string key, string action)
@@ -269,9 +269,9 @@ internal sealed class PopupForm : NoActivateForm
             double borderMix = Math.Abs(Luma(t.Border) - Luma(t.Back)) > 0.55 ? 0.26 : 0.6;
             using var fill = new SolidBrush(Blend(t.Border, t.Back, borderMix));
             g.FillPath(fill, path);
-            TextRenderer.DrawText(g, key, f.UiSmall, rect, t.Text, One | TextFormatFlags.HorizontalCenter);
+            SmoothText.DrawText(g, key, f.UiSmall, rect, t.Text, One | TextFormatFlags.HorizontalCenter);
             fr.X = rect.Right + S(6);
-            TextRenderer.DrawText(g, action, f.UiSmall, fr, muted, One);
+            SmoothText.DrawText(g, action, f.UiSmall, fr, muted, One);
             fr.X += MeasureLabel(_details, action, f.UiSmall) + S(12);
         }
     }

@@ -55,30 +55,30 @@ internal static class QualityChecks
         }
     }
 
+    private const int DuplicateRun = 5;
+
     // Match whole statements verbatim except for indentation. Keep literals and comments significant.
+    // Three or four equal lines are everyday 1C code: reporting them only buries real problems.
     private static void DuplicateRuns(ModuleModel model, List<Problem> problems)
     {
-        var seen = new Dictionary<(string, string, string), int>();
+        var seen = new Dictionary<string, int>();
+        var run = new Queue<string>();
         int next = 0;
-        string? a = null, b = null;
         for (int i = 0; i < model.LineCount; i++)
         {
             string code = model.CodeLine(i).Trim();
             if (code.Length is < 5 or > 512 || !code.EndsWith(';') || !(code.Contains('=') || code.Contains('(')) ||
                 !CodeContext.IsIdentChar(code[0]) || model.Lines[i].Length > 1024)
-            { a = b = null; continue; }
-            string c = model.Lines[i].Trim();
-            if (a != null && b != null && a != b && b != c)
-            {
-                if (!seen.TryAdd((a, b, c), i - 2) && i - 2 >= seen[(a, b, c)] + 3)
-                {
-                    if (i - 2 >= next)
-                        problems.Add(new(i - 2, 0, Severity.Hint, $"Повтор кода из строки {seen[(a, b, c)] + 1}. Рассмотрите выделение метода."));
-                    next = i + 1;
-                }
-            }
-            a = b;
-            b = c;
+            { run.Clear(); continue; }
+            run.Enqueue(model.Lines[i].Trim());
+            if (run.Count > DuplicateRun) run.Dequeue();
+            if (run.Count < DuplicateRun || run.Distinct().Count() < DuplicateRun) continue;
+            string key = string.Join('\n', run);
+            int first = i - DuplicateRun + 1;
+            if (seen.TryAdd(key, first) || first < seen[key] + DuplicateRun) continue;
+            if (first >= next)
+                problems.Add(new(first, 0, Severity.Hint, $"Повтор кода из строки {seen[key] + 1}. Рассмотрите выделение метода."));
+            next = i + 1;
         }
     }
 

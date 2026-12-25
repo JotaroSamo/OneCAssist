@@ -40,7 +40,7 @@ internal sealed class ParameterForm : NoActivateForm
     internal void ShowAt(Rectangle caret, string name)
     {
         if (Fonts == null) return;
-        var size = TextRenderer.MeasureText(name, Fonts.UiSmall, Size.Empty, Flags);
+        var size = SmoothText.MeasureText(name, Fonts.UiSmall, Size.Empty, Flags);
         var bounds = new Rectangle(caret.Right + S(9), caret.Top, size.Width + S(12), caret.Height);
         if (size.Height > caret.Height + 2 || !Screen.FromRectangle(caret).WorkingArea.Contains(bounds))
         {
@@ -57,6 +57,6 @@ internal sealed class ParameterForm : NoActivateForm
     public override void Render(Graphics g, Size size)
     {
         g.Clear(Theme.DocBack);
-        if (Fonts != null) TextRenderer.DrawText(g, _label, Fonts.UiSmall, new Rectangle(Point.Empty, size), Theme.DocMuted, Flags);
+        if (Fonts != null) SmoothText.DrawText(g, _label, Fonts.UiSmall, new Rectangle(Point.Empty, size), Theme.DocMuted, Flags);
     }
 }

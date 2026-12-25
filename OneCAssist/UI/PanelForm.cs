@@ -178,7 +178,7 @@ internal sealed class PanelForm : NoActivateForm
     private int MessageWidth => Math.Max(P(60), ClientSize.Width - 2 * P(8) - 2 * P(10) - P(26));
 
     private int MessageHeight(string text) =>
-        TextRenderer.MeasureText(text, Fonts!.Ui, new Size(MessageWidth, 9999), Wrap).Height;
+        SmoothText.MeasureText(text, Fonts!.Ui, new Size(MessageWidth, 9999), Wrap).Height;
 
     private void Reveal(int method)
     {
@@ -206,7 +206,10 @@ internal sealed class PanelForm : NoActivateForm
         else
         {
             var view = new Rectangle(0, ListTop, size.Width, ViewHeight);
+            var state = g.Save(); // the text is drawn last: without a clip a half-scrolled row would cover the header
+            g.IntersectClip(view);
             RenderRows(g, view);
+            g.Restore(state);
             RenderHead(g, size);
             RenderFoot(g, size);
         }
@@ -238,12 +241,12 @@ internal sealed class PanelForm : NoActivateForm
         void Tab(Hit kind, string name, bool on, Action<Graphics, Rectangle, Color> icon, int count)
         {
             var font = on ? Fonts!.UiBold : Fonts!.Ui;
-            int text = TextRenderer.MeasureText(name, font, Wide, Plain).Width;
+            int text = SmoothText.MeasureText(name, font, Wide, Plain).Width;
             int w = P(10) + P(16) + P(7) + text + (count > 0 ? P(7) + BadgeWidth(count) : 0) + P(10);
             var r = new Rectangle(x, 0, w, h);
             var color = on || _hover?.Kind == kind ? Theme.Text : Theme.Muted;
             icon(g, new Rectangle(x + P(10), (h - P(16)) / 2, P(16), P(16)), color);
-            TextRenderer.DrawText(g, name, font, new Rectangle(x + P(33), 0, text + P(4), h), color, One);
+            SmoothText.DrawText(g, name, font, new Rectangle(x + P(33), 0, text + P(4), h), color, One);
             if (count > 0) Badge(g, new Point(x + P(33) + text + P(7), (h - P(18)) / 2), count);
             if (on) Fill(g, Theme.Match, new Rectangle(x, h - P(2), w, P(2)));
             _zones.Add(new Zone(kind, r));
@@ -269,10 +272,10 @@ internal sealed class PanelForm : NoActivateForm
         Magnifier(g, new Rectangle(box.X + P(10), box.Y + (box.Height - P(16)) / 2, P(16), P(16)), Theme.Muted);
         var text = new Rectangle(box.X + P(34), box.Y, box.Width - P(44), box.Height);
         bool empty = _filter.Length == 0;
-        TextRenderer.DrawText(g, empty ? "Найти метод" : _filter, Fonts!.Ui, text, empty ? Theme.Muted : Theme.Text, One);
+        SmoothText.DrawText(g, empty ? "Найти метод" : _filter, Fonts!.Ui, text, empty ? Theme.Muted : Theme.Text, One);
         if (_searching)
         {
-            int at = empty ? 0 : TextRenderer.MeasureText(_filter, Fonts.Ui, Wide, Plain).Width + 1;
+            int at = empty ? 0 : SmoothText.MeasureText(_filter, Fonts.Ui, Wide, Plain).Width + 1;
             Fill(g, Theme.Text, new Rectangle(Math.Min(text.Right, text.X + at), box.Y + P(8), P(1), box.Height - P(16)));
         }
         _zones.Add(new Zone(Hit.Search, box));
@@ -288,8 +291,8 @@ internal sealed class PanelForm : NoActivateForm
             int n = list.Count(p => p.Problem.Severity == s);
             if (n == 0) return;
             string text = PanelModel.Count(n, one, few, many);
-            int w = TextRenderer.MeasureText(text, Fonts!.UiSmall, Wide, Plain).Width;
-            TextRenderer.DrawText(g, text, Fonts.UiSmall, new Rectangle(x, HeadHeight, w + P(4), ListTop - HeadHeight), color, One);
+            int w = SmoothText.MeasureText(text, Fonts!.UiSmall, Wide, Plain).Width;
+            SmoothText.DrawText(g, text, Fonts.UiSmall, new Rectangle(x, HeadHeight, w + P(4), ListTop - HeadHeight), color, One);
             x += w + P(16);
         }
         Part(Severity.Error, ErrorColor, "ошибка", "ошибки", "ошибок");
@@ -303,7 +306,7 @@ internal sealed class PanelForm : NoActivateForm
         Fill(g, Theme.Back, r);
         Fill(g, Theme.Border, new Rectangle(0, r.Y, r.Width, 1));
         string text = _problemsTab ? "Щелчок: перейти к строке" : _searching ? "Enter: перейти   Esc: в редактор" : "Щелчок: перейти к методу";
-        TextRenderer.DrawText(g, text, Fonts!.UiSmall, new Rectangle(P(18), r.Y, r.Width - P(30), r.Height), Theme.Muted, One);
+        SmoothText.DrawText(g, text, Fonts!.UiSmall, new Rectangle(P(18), r.Y, r.Width - P(30), r.Height), Theme.Muted, One);
     }
 
     private void RenderRows(Graphics g, Rectangle view)
@@ -313,7 +316,7 @@ internal sealed class PanelForm : NoActivateForm
             : _data.Methods.Count == 0 ? "В модуле нет процедур и функций" : _rows.Count == 0 ? "Совпадений нет" : null;
         if (note != null)
         {
-            TextRenderer.DrawText(g, note, Fonts!.Ui, new Rectangle(P(18), view.Y + P(12), view.Width - P(36), P(120)), Theme.Muted, Wrap);
+            SmoothText.DrawText(g, note, Fonts!.Ui, new Rectangle(P(18), view.Y + P(12), view.Width - P(36), P(120)), Theme.Muted, Wrap);
             return;
         }
         foreach (var row in _rows)
@@ -348,7 +351,7 @@ internal sealed class PanelForm : NoActivateForm
         bool folded = _filter.Length == 0 && _folded.Contains(row.Key);
         Lines(g, c, folded ? new[] { new Point(x - a / 2, cy - a), new Point(x + a / 2, cy), new Point(x - a / 2, cy + a) }
             : new[] { new Point(x - a, cy - a / 2), new Point(x, cy + a / 2), new Point(x + a, cy - a / 2) });
-        TextRenderer.DrawText(g, row.Key.Length > 0 ? row.Key : "Вне областей", Fonts.UiSmall,
+        SmoothText.DrawText(g, row.Key.Length > 0 ? row.Key : "Вне областей", Fonts.UiSmall,
             new Rectangle(P(34), y + P(12), view.Width - P(48), Fonts.UiSmall.Height), c, One);
         Add(Hit.Group, r, view, row.Index, row.Key);
     }
@@ -364,23 +367,23 @@ internal sealed class PanelForm : NoActivateForm
         var text = on ? Theme.SelText : Theme.Text;
         var muted = on ? Theme.SelText : Theme.Muted;
         string line = (m.Line + 1).ToString();
-        int lw = TextRenderer.MeasureText(line, Fonts!.UiSmall, Wide, Plain).Width;
+        int lw = SmoothText.MeasureText(line, Fonts!.UiSmall, Wide, Plain).Width;
         int nh = Fonts.Ui.Height;
-        TextRenderer.DrawText(g, m.Name, on ? Fonts.UiBold : Fonts.Ui, new Rectangle(r.X + P(10), y + P(7), r.Width - P(28) - lw, nh), text, One);
-        TextRenderer.DrawText(g, line, Fonts.UiSmall, new Rectangle(r.Right - P(10) - lw, y + P(7), lw + 2, nh), muted, One);
+        SmoothText.DrawText(g, m.Name, on ? Fonts.UiBold : Fonts.Ui, new Rectangle(r.X + P(10), y + P(7), r.Width - P(28) - lw, nh), text, One);
+        SmoothText.DrawText(g, line, Fonts.UiSmall, new Rectangle(r.Right - P(10) - lw, y + P(7), lw + 2, nh), muted, One);
         int x = r.X + P(10), py = y + P(7) + nh + P(4);
         void Pill(string name, Color color)
         {
-            int w = TextRenderer.MeasureText(name, Fonts.UiSmall, Wide, Plain).Width;
+            int w = SmoothText.MeasureText(name, Fonts.UiSmall, Wide, Plain).Width;
             var box = new Rectangle(x, py, w + P(14), P(18));
             var back = PopupForm.Blend(color, Theme.Back, Dark ? 0.2 : 0.12);
             Round(g, back, box, P(9));
-            TextRenderer.DrawText(g, name, Fonts.UiSmall, new Rectangle(x + P(7), py, w + 2, box.Height), color, One);
+            SmoothText.DrawText(g, name, Fonts.UiSmall, new Rectangle(x + P(7), py, w + 2, box.Height), color, One);
             x = box.Right + P(6);
         }
         if (m.Client) Pill("клиент", ClientColor);
         if (m.Server) Pill("сервер", ServerColor);
-        if (m.Export) TextRenderer.DrawText(g, "Экспорт", Fonts.UiSmall, new Rectangle(x, py, P(90), P(18)), muted, One);
+        if (m.Export) SmoothText.DrawText(g, "Экспорт", Fonts.UiSmall, new Rectangle(x, py, P(90), P(18)), muted, One);
         Add(Hit.Method, r, view, row.Index, item: m);
     }
 
@@ -395,18 +398,18 @@ internal sealed class PanelForm : NoActivateForm
         else if (p.Severity == Severity.Warning) Triangle(g, icon, WarningColor);
         else CircleMark(g, icon, HintColor);
         int x = r.X + P(36), top = y + P(10), mh = MessageHeight(p.Message);
-        TextRenderer.DrawText(g, p.Message, Fonts.Ui, new Rectangle(x, top, MessageWidth, mh), Theme.Text, Wrap);
+        SmoothText.DrawText(g, p.Message, Fonts.Ui, new Rectangle(x, top, MessageWidth, mh), Theme.Text, Wrap);
         top += mh + P(5);
-        TextRenderer.DrawText(g, (method.Length > 0 ? method + ", " : "") + $"строка {p.Line + 1}", Fonts.UiSmall,
+        SmoothText.DrawText(g, (method.Length > 0 ? method + ", " : "") + $"строка {p.Line + 1}", Fonts.UiSmall,
             new Rectangle(x, top, MessageWidth, Fonts.UiSmall.Height), Theme.Muted, One);
         Add(Hit.Problem, r, view, row.Index, item: _data.Problems[row.Index]);
         if (p.Fix == null) return;
         top += Fonts.UiSmall.Height + P(7);
-        int w = Math.Min(MessageWidth, TextRenderer.MeasureText(p.Fix.Title, Fonts.Ui, Wide, Plain).Width + P(24));
+        int w = Math.Min(MessageWidth, SmoothText.MeasureText(p.Fix.Title, Fonts.Ui, Wide, Plain).Width + P(24));
         var b = new Rectangle(x, top, w, P(28));
         bool press = _hover is { Kind: Hit.Fix } h && h.Index == row.Index;
         Round(g, press ? Theme.SelBack : PopupForm.Blend(Theme.Muted, Theme.Back, 0.22), b, P(6));
-        TextRenderer.DrawText(g, p.Fix.Title, Fonts.Ui, new Rectangle(b.X + P(12), b.Y, b.Width - P(20), b.Height), press ? Theme.SelText : Theme.Text, One);
+        SmoothText.DrawText(g, p.Fix.Title, Fonts.Ui, new Rectangle(b.X + P(12), b.Y, b.Width - P(20), b.Height), press ? Theme.SelText : Theme.Text, One);
         Add(Hit.Fix, b, view, row.Index, item: _data.Problems[row.Index]); // after the row: the last zone wins
     }
 
@@ -470,14 +473,14 @@ internal sealed class PanelForm : NoActivateForm
 
     private static string BadgeText(int n) => n > 99 ? "99+" : n.ToString();
 
-    private int BadgeWidth(int n) => Math.Max(P(18), TextRenderer.MeasureText(BadgeText(n), Fonts!.UiSmall, Wide, Plain).Width + P(10));
+    private int BadgeWidth(int n) => Math.Max(P(18), SmoothText.MeasureText(BadgeText(n), Fonts!.UiSmall, Wide, Plain).Width + P(10));
 
     private void Badge(Graphics g, Point at, int n)
     {
         bool errors = _data!.Problems!.Any(p => p.Problem.Severity == Severity.Error);
         var r = new Rectangle(at.X, at.Y, BadgeWidth(n), P(18));
         Round(g, errors ? ErrorColor : WarningColor, r, P(9));
-        TextRenderer.DrawText(g, BadgeText(n), Fonts!.UiSmall, r, Dark ? Color.FromArgb(0x10, 0x13, 0x1C) : Color.White, One | TextFormatFlags.HorizontalCenter);
+        SmoothText.DrawText(g, BadgeText(n), Fonts!.UiSmall, r, Dark ? Color.FromArgb(0x10, 0x13, 0x1C) : Color.White, One | TextFormatFlags.HorizontalCenter);
     }
 
     // ------------------------------------------------------------------ mouse

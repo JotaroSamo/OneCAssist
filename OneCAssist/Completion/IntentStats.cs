@@ -45,6 +45,7 @@ internal sealed class IntentStats
         {
             string line = lines[li], t = line.TrimStart(' ', '\t');
             if (str && t.StartsWith("//", StringComparison.Ordinal)) continue;
+            if (str && t.Length == 0 && ModuleModel.StringGoesOn(lines, li)) continue;
             if (str && !t.StartsWith('|')) { str = false; Flush(); } // the quote was never closed
             if (!str && t.Length > 0 && t[0] is '#' or '&') { Flush(); continue; }
             if (code.Length > 0) { code.Append('\n'); text.Append('\n'); }
